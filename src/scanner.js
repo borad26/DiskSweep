@@ -1,0 +1,254 @@
+// Disk scanner: walks a folder tree, keeps folder sizes and the largest files.
+// Symlinks and junctions are skipped so nothing is counted twice.
+const fsp = require('fs').promises;
+const path = require('path');
+const { isCloudFolder } = require('./fsutil');
+const { sizesFromListing, windowsNeeds } = require('./lockedfiles');
+
+const DIR_CONCURRENCY = 48;
+const STAT_CHUNK = 256;
+const BIG_FILE_LIMIT = 500;
+
+class Scanner {
+  constructor() {
+    this.nodes = [];
+    this.root = null;
+    this.bigFiles = [];
+    this.running = false;
+    this.cancelled = false;
+    this.stats = null;
+  }
+
+  makeNode(name, parent, fullPath) {
+    const node = {
+      id: this.nodes.length,
+      name,
+      path: fullPath,
+      parent,
+      children: [],
+      fileBytes: 0,
+      fileCount: 0,
+      size: 0,
+      count: 0,
+      error: false,
+    };
+    this.nodes.push(node);
+    if (parent) parent.children.push(node);
+    return node;
+  }
+
+  cancel() {
+    this.cancelled = true;
+  }
+
+  // locked: also count files Windows won't let us open, like pagefile.sys.
+  async scan(rootPath, onProgress, { locked = true } = {}) {
+    this.nodes = [];
+    this.unread = new Map(); // path -> folder node
+    this.bigFiles = [];
+    this.bigThreshold = 0;
+    this.cancelled = false;
+    this.running = true;
+    this.stats = { files: 0, dirs: 1, bytes: 0, errors: 0, started: Date.now(), current: rootPath };
+
+    const rootName = rootPath.replace(/[\\/]+$/, '') || rootPath;
+    this.root = this.makeNode(rootName, null, rootPath);
+
+    const queue = [this.root];
+    let active = 0;
+    const timer = setInterval(() => onProgress && onProgress(this.progress()), 200);
+
+    await new Promise((resolve) => {
+      const pump = () => {
+        while (!this.cancelled && active < DIR_CONCURRENCY && queue.length) {
+          const node = queue.pop();
+          active++;
+          this.readDir(node, queue).finally(() => {
+            active--;
+            pump();
+          });
+        }
+        if (active === 0 && (queue.length === 0 || this.cancelled)) resolve();
+      };
+      pump();
+    });
+
+    if (locked && !this.cancelled) await this.addLocked();
+    clearInterval(timer);
+    this.aggregate();
+    this.bigFiles.sort((a, b) => b.size - a.size);
+    this.bigFiles.length = Math.min(this.bigFiles.length, BIG_FILE_LIMIT);
+    this.running = false;
+    this.stats.elapsed = Date.now() - this.stats.started;
+    this.stats.cancelled = this.cancelled;
+    return this.summary();
+  }
+
+  async readDir(node, queue) {
+    this.stats.current = node.path;
+    let entries;
+    try {
+      entries = await fsp.readdir(node.path, { withFileTypes: true });
+    } catch {
+      node.error = true;
+      this.stats.errors++;
+      return;
+    }
+    const files = [];
+    for (const e of entries) {
+      if (e.isSymbolicLink()) {
+        // OneDrive folders look like links; enter them, but never real links (no loops).
+        const full = path.join(node.path, e.name);
+        if (await isCloudFolder(full)) {
+          queue.push(this.makeNode(e.name, node, full));
+          this.stats.dirs++;
+        }
+        continue;
+      }
+      if (e.isDirectory()) {
+        queue.push(this.makeNode(e.name, node, path.join(node.path, e.name)));
+        this.stats.dirs++;
+      } else if (e.isFile()) {
+        files.push(e.name);
+      }
+    }
+    for (let i = 0; i < files.length; i += STAT_CHUNK) {
+      if (this.cancelled) return;
+      await Promise.all(
+        files.slice(i, i + STAT_CHUNK).map(async (name) => {
+          const full = path.join(node.path, name);
+          try {
+            const st = await fsp.lstat(full);
+            node.fileBytes += st.size;
+            node.fileCount++;
+            this.stats.files++;
+            this.stats.bytes += st.size;
+            if (st.size > this.bigThreshold) this.addBigFile(full, name, st, node);
+          } catch (err) {
+            this.stats.errors++;
+            if (err.code !== 'ENOENT') this.unread.set(full, node);
+          }
+        })
+      );
+    }
+  }
+
+  async addLocked() {
+    for (const f of await sizesFromListing([...this.unread.keys()])) {
+      const node = this.unread.get(f.path);
+      if (!node) continue;
+      node.fileBytes += f.size;
+      node.fileCount++;
+      this.stats.files++;
+      this.stats.bytes += f.size;
+      this.stats.errors--;
+      if (f.size > this.bigThreshold) this.addBigFile(f.path, path.basename(f.path), { size: f.size, mtimeMs: f.mtime }, node);
+    }
+  }
+
+  addBigFile(full, name, st, node) {
+    this.bigFiles.push({ path: full, name, size: st.size, mtime: st.mtimeMs, dirId: node.id, keep: windowsNeeds(full) });
+    if (this.bigFiles.length > BIG_FILE_LIMIT * 2) {
+      this.bigFiles.sort((a, b) => b.size - a.size);
+      this.bigFiles.length = BIG_FILE_LIMIT;
+      this.bigThreshold = this.bigFiles[BIG_FILE_LIMIT - 1].size;
+    }
+  }
+
+  // Children are always created after their parent, so walking backwards sums bottom-up.
+  aggregate() {
+    for (const n of this.nodes) {
+      n.size = 0;
+      n.count = 0;
+    }
+    for (let i = this.nodes.length - 1; i >= 0; i--) {
+      const n = this.nodes[i];
+      n.size += n.fileBytes;
+      n.count += n.fileCount;
+      if (n.parent) {
+        n.parent.size += n.size;
+        n.parent.count += n.count;
+      }
+      n.children.sort((a, b) => b.size - a.size);
+    }
+  }
+
+  progress() {
+    return { ...this.stats, running: this.running };
+  }
+
+  summary() {
+    return { ...this.stats, rootId: this.root ? this.root.id : null, running: this.running };
+  }
+
+  // Serialise a node and its children down to `depth` levels for the UI.
+  getNode(id, depth = 1, limits = [400, 80, 40, 20]) {
+    const n = this.nodes[id];
+    if (!n) return null;
+    return this.serialize(n, depth, limits, 0);
+  }
+
+  serialize(n, depth, limits, level) {
+    const out = {
+      id: n.id,
+      name: n.name,
+      path: n.path,
+      size: n.size,
+      count: n.count,
+      fileBytes: n.fileBytes,
+      fileCount: n.fileCount,
+      error: n.error,
+      parentId: n.parent ? n.parent.id : null,
+      childCount: n.children.length,
+    };
+    if (depth > 0) {
+      const max = limits[Math.min(level, limits.length - 1)];
+      const kids = n.children.filter((c) => c.size > 0 || c.children.length);
+      out.children = kids.slice(0, max).map((c) => this.serialize(c, depth - 1, limits, level + 1));
+      out.hiddenChildren = kids.length - out.children.length;
+      out.hiddenBytes = kids.slice(max).reduce((s, c) => s + c.size, 0);
+    }
+    return out;
+  }
+
+  // Ancestors from the root down to (and including) the node, for breadcrumbs.
+  getTrail(id) {
+    const trail = [];
+    for (let n = this.nodes[id]; n; n = n.parent) trail.unshift({ id: n.id, name: n.name });
+    return trail;
+  }
+
+  // Bring the tree back in line after something was moved to the Recycle Bin.
+  removeFolder(id) {
+    const n = this.nodes[id];
+    if (!n || !n.parent) return;
+    const p = n.parent;
+    p.children = p.children.filter((c) => c !== n);
+    for (let a = p; a; a = a.parent) {
+      a.size -= n.size;
+      a.count -= n.count;
+    }
+    this.bigFiles = this.bigFiles.filter((f) => !f.path.startsWith(n.path + path.sep));
+  }
+
+  removeFile(filePath) {
+    const idx = this.bigFiles.findIndex((f) => f.path === filePath);
+    if (idx < 0) return;
+    const f = this.bigFiles[idx];
+    this.bigFiles.splice(idx, 1);
+    const dir = this.nodes[f.dirId];
+    if (!dir) return;
+    dir.fileBytes -= f.size;
+    dir.fileCount--;
+    for (let a = dir; a; a = a.parent) {
+      a.size -= f.size;
+      a.count--;
+    }
+  }
+
+  getBigFiles() {
+    return this.bigFiles;
+  }
+}
+
+module.exports = { Scanner };

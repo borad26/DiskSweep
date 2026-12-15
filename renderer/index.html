@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:">
+  <title>DiskSweep</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="titlebar">
+    <img class="app-icon" src="../build/icon.png" alt="">
+    <span class="app-name">DiskSweep</span>
+    <span id="app-version" class="app-version"></span>
+  </div>
+
+  <div class="shell">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <nav class="nav" role="tablist">
+        <div class="nav-group">
+          <div class="nav-label">What's using space</div>
+          <button class="tab-btn active" data-tab="map" role="tab">Disk map</button>
+          <button class="tab-btn" data-tab="files" role="tab">Large files</button>
+          <button class="tab-btn" data-tab="dupes" role="tab">Duplicates</button>
+        </div>
+        <div class="nav-group">
+          <div class="nav-label">Free some up</div>
+          <button class="tab-btn" data-tab="clean" role="tab">Cleaner</button>
+          <button class="tab-btn" data-tab="left" role="tab">Leftovers</button>
+          <button class="tab-btn" data-tab="un" role="tab">Uninstall</button>
+          <button class="tab-btn" data-tab="games" role="tab">Games</button>
+        </div>
+        <div class="nav-group">
+          <div class="nav-label">This PC</div>
+          <button class="tab-btn" data-tab="ram" role="tab">Memory</button>
+          <button class="tab-btn" data-tab="sec" role="tab">Security</button>
+        </div>
+      </nav>
+      <div id="drives" class="drives"></div>
+    </aside>
+
+    <main>
+      <!-- Disk map -->
+      <section id="tab-map" class="tab active">
+        <header class="page-head">
+          <h1>Disk map</h1>
+          <div class="actions">
+            <select id="drive-select" aria-label="Drive to scan"></select>
+            <button id="pick-folder">Choose folder…</button>
+            <button id="scan-btn" class="primary">Scan</button>
+          </div>
+        </header>
+        <div class="progress" id="scan-progress"><span></span></div>
+        <div id="scan-status" class="status-line"></div>
+        <div class="map-body">
+          <div class="panel tree-pane">
+            <div class="tree-head"><span>Folder</span><span>Size</span><span>Files</span></div>
+            <div id="tree" class="tree"></div>
+          </div>
+          <div class="panel map-pane">
+            <div class="map-bar">
+              <button id="up-btn" class="icon-btn" title="Up one level" aria-label="Up one level" disabled>
+                <svg viewBox="0 0 20 20"><path d="M10 15.5v-11M5 9l5-4.5L15 9"/></svg>
+              </button>
+              <div id="crumbs" class="crumbs"></div>
+              <div class="spacer"></div>
+              <button id="reveal-btn" class="ghost" disabled>Show in Explorer</button>
+              <button id="trash-btn" class="ghost danger" disabled>Delete…</button>
+            </div>
+            <div class="canvas-wrap">
+              <canvas id="map"></canvas>
+              <div id="tip" class="tip" hidden></div>
+              <div id="map-empty" class="empty">
+                <div class="empty-title">Pick a drive and press Scan</div>
+                <div class="empty-sub">Bigger box, bigger folder. Click one to go inside, Backspace to come back out.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Large files -->
+      <section id="tab-files" class="tab">
+        <header class="page-head">
+          <h1>Large files</h1>
+          <p id="files-status"></p>
+          <div class="actions">
+            <div class="search">
+              <svg viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5"/><path d="M12.5 12.5l4.5 4.5"/></svg>
+              <input id="file-filter" type="search" placeholder="Filter by name or extension" aria-label="Filter files">
+            </div>
+          </div>
+        </header>
+        <div class="panel table-wrap">
+          <table class="files">
+            <thead><tr><th class="c-name">Name</th><th class="c-size">Size</th><th class="c-date">Modified</th><th class="c-dir">Folder</th><th class="c-act"></th></tr></thead>
+            <tbody id="files-body"></tbody>
+          </table>
+          <div id="files-empty" class="empty">
+            <div class="empty-title">No scan yet</div>
+            <div class="empty-sub">Scan a drive on the Disk map page first. The 500 biggest files end up here.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Duplicates -->
+      <section id="tab-dupes" class="tab">
+        <header class="page-head">
+          <h1>Duplicates</h1>
+          <div class="actions">
+            <button id="dupe-btn" class="primary">Find duplicates</button>
+          </div>
+        </header>
+        <div class="filters">
+          <label class="field"><span>Look in</span>
+            <select id="dupe-root" aria-label="Where to look"></select>
+          </label>
+          <button id="dupe-pick" class="ghost">Choose folder…</button>
+          <label class="field"><span>File types</span>
+            <select id="dupe-types" aria-label="File types">
+              <option value="personal" selected>Photos, videos, music, documents, archives</option>
+              <option value="all">All files</option>
+            </select>
+          </label>
+          <label class="field"><span>Size</span>
+            <select id="dupe-min" aria-label="Minimum file size">
+              <option value="102400">Over 100 KB</option>
+              <option value="1048576" selected>Over 1 MB</option>
+              <option value="10485760">Over 10 MB</option>
+              <option value="104857600">Over 100 MB</option>
+            </select>
+          </label>
+          <label class="check"><input type="checkbox" id="dupe-skip" checked> Skip Windows, program and app data folders</label>
+        </div>
+        <div class="progress" id="dupe-progress"><span></span></div>
+        <div id="dupe-status" class="status-line"></div>
+        <div class="split-body">
+          <div class="dupe-list-wrap">
+            <div id="dupe-list" class="dupe-list"></div>
+            <div id="dupe-empty" class="empty">
+              <div class="empty-title">Nothing searched yet</div>
+              <div class="empty-sub">Files are compared by what's inside them, so a renamed copy still counts. You can never delete the last copy of something.</div>
+            </div>
+          </div>
+          <aside class="side">
+            <div class="card">
+              <div class="card-label">Extra copies</div>
+              <div id="dupe-wasted" class="big-num">0 B</div>
+              <div id="dupe-groups" class="muted"></div>
+            </div>
+            <div class="card">
+              <div class="card-label">Selected</div>
+              <div id="dupe-sel" class="big-num">0 B</div>
+              <div id="dupe-sel-count" class="muted">No files selected</div>
+              <div class="btn-row">
+                <button id="dupe-keep-new" class="ghost" disabled>Keep newest</button>
+                <button id="dupe-keep-old" class="ghost" disabled>Keep oldest</button>
+                <button id="dupe-clear" class="ghost" disabled>Clear</button>
+              </div>
+              <button id="dupe-trash" class="primary danger-fill wide" disabled>Delete selected…</button>
+              <div class="muted small">Keep newest ticks every copy except the one changed most recently.</div>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- Leftover installers -->
+      <section id="tab-left" class="tab">
+        <header class="page-head">
+          <h1>Leftovers</h1>
+          <p>Old setup files, repacks, disk images and archives</p>
+          <div class="actions">
+            <button id="left-btn" class="primary">Find leftovers</button>
+          </div>
+        </header>
+        <div class="filters">
+          <label class="field"><span>Look in</span>
+            <select id="left-root" aria-label="Where to look">
+              <option value="common" selected>Downloads, Desktop, Documents and drive roots</option>
+            </select>
+          </label>
+          <button id="left-pick" class="ghost">Choose folder…</button>
+          <label class="field"><span>Show</span>
+            <select id="left-show" aria-label="Which results to show">
+              <option value="all" selected>Everything found</option>
+              <option value="safe">Only ones that are installed or extracted</option>
+              <option value="repack">Repack folders</option>
+              <option value="installer">Setup files</option>
+              <option value="image">Disk images</option>
+              <option value="archive">Archives</option>
+              <option value="torrent">Torrent files</option>
+            </select>
+          </label>
+        </div>
+        <div class="progress" id="left-progress"><span></span></div>
+        <div id="left-status" class="status-line"></div>
+        <div class="split-body">
+          <div class="dupe-list-wrap">
+            <div id="left-list" class="dupe-list"></div>
+            <div id="left-empty" class="empty">
+              <div class="empty-title">Nothing searched yet</div>
+              <div class="empty-sub">Each setup file is compared with what's installed on this PC. If you already have the program, you don't need its installer any more.</div>
+            </div>
+          </div>
+          <aside class="side">
+            <div class="card">
+              <div class="card-label">Safe to remove</div>
+              <div id="left-safe" class="big-num">0 B</div>
+              <div id="left-safe-sub" class="muted"></div>
+            </div>
+            <div class="card">
+              <div class="card-label">Selected</div>
+              <div id="left-sel-size" class="big-num">0 B</div>
+              <div id="left-sel-count" class="muted">Nothing selected</div>
+              <div class="btn-row">
+                <button id="left-select-safe" class="ghost" disabled>Select safe ones</button>
+                <button id="left-clear" class="ghost" disabled>Clear</button>
+              </div>
+              <button id="left-trash" class="primary danger-fill wide" disabled>Delete selected…</button>
+              <div class="muted small">Safe means the program is installed, or the archive is already unpacked next to it.</div>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- Uninstall -->
+      <section id="tab-un" class="tab">
+        <header class="page-head">
+          <h1>Uninstall</h1>
+          <div class="actions">
+            <button id="un-settings" class="ghost" title="Store apps are only listed in Windows Settings">Windows Settings</button>
+            <button id="un-refresh" class="ghost">Refresh</button>
+          </div>
+        </header>
+        <div class="filters">
+          <input id="un-filter" class="track-name" type="search" placeholder="Find a program" aria-label="Find a program">
+          <label class="field"><span>Sort by</span>
+            <select id="un-sort" aria-label="Sort by"><option value="size" selected>Size</option><option value="name">Name</option></select>
+          </label>
+          <label class="check"><input id="un-system" type="checkbox"> Show drivers and Windows parts</label>
+        </div>
+        <div class="progress" id="un-progress"><span></span></div>
+        <div id="un-status" class="status-line"></div>
+        <div class="games-scroll">
+          <div id="un-job" class="panel gpanel un-job" hidden></div>
+          <div id="un-removed" class="panel gpanel" hidden>
+            <div class="card-label">Uninstalled since DiskSweep last looked</div>
+            <div id="un-removed-list" class="sec-list"></div>
+          </div>
+          <div class="panel gpanel">
+            <div class="gp-head"><div class="card-label">Installed programs</div><span id="un-count" class="muted small"></span></div>
+            <div id="un-list" class="sec-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Games -->
+      <section id="tab-games" class="tab">
+        <header class="page-head">
+          <h1>Games</h1>
+          <div class="actions"><button id="games-refresh" class="ghost">Refresh</button></div>
+        </header>
+        <div class="progress" id="games-progress"><span></span></div>
+        <div id="games-status" class="status-line"></div>
+        <div class="games-scroll">
+          <div id="track-card" class="panel track-card"></div>
+          <div id="track-results" class="panel track-results" hidden></div>
+          <div class="panel gpanel">
+            <div class="gp-head"><div class="card-label">Left behind by uninstalled Steam games</div><span id="gl-total" class="muted small"></span></div>
+            <div id="gl-list"></div>
+            <div class="gp-foot">
+              <span id="gl-sel" class="muted small">Nothing selected</span>
+              <button id="gl-delete" class="primary danger-fill" disabled>Delete selected…</button>
+            </div>
+          </div>
+          <div class="panel gpanel">
+            <div class="gp-head"><div class="card-label">Installed games</div><span id="games-total" class="muted small"></span></div>
+            <div id="games-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Security -->
+      <section id="tab-sec" class="tab">
+        <header class="page-head">
+          <h1>Security</h1>
+          <p>Scans are done by Microsoft Defender</p>
+          <div class="actions">
+            <button id="sec-stop" class="ghost" hidden>Stop</button>
+            <button id="sec-folder" class="ghost needs-idle">Scan a folder…</button>
+            <button id="sec-downloads" class="ghost needs-idle">Scan Downloads</button>
+            <button id="sec-full" class="ghost needs-idle">Full scan</button>
+            <button id="sec-quick" class="primary needs-idle">Quick scan</button>
+          </div>
+        </header>
+        <div class="progress" id="sec-progress"><span></span></div>
+        <div id="sec-status" class="status-line"></div>
+        <div class="games-scroll">
+          <div id="sec-card" class="panel sec-card"><div class="muted">Asking Microsoft Defender…</div></div>
+          <div id="sec-threats" class="panel gpanel" hidden></div>
+          <div class="muted small">Folder scans only report, and you pick what to remove. Quick and full scans follow Defender's own settings, so it may quarantine something right away.</div>
+          <div class="panel gpanel">
+            <div class="gp-head">
+              <div>
+                <div class="card-label">Suspicious file check</div>
+                <div id="sus-sum" class="muted small">Looks for things like photo.jpg.exe, fake Windows programs, and unsigned programs that start by themselves. A hit is worth a look. It isn't proof of a virus.</div>
+              </div>
+              <button id="sec-check" class="ghost needs-idle">Check now</button>
+            </div>
+            <div id="sus-list" class="sec-list"></div>
+          </div>
+          <div class="panel gpanel">
+            <div class="gp-head"><div class="card-label">Found by Defender before</div></div>
+            <div id="sec-history" class="sec-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Memory -->
+      <section id="tab-ram" class="tab">
+        <header class="page-head">
+          <h1>Memory</h1>
+          
+        </header>
+        <div id="ram-status" class="status-line"></div>
+        <div class="ram-scroll">
+          <div class="ram-top">
+            <div class="ram-use">
+              <div class="ram-line"><b id="ram-pct">…</b> <span id="ram-of" class="muted"></span></div>
+              <div id="ram-bar" class="ram-bar"></div>
+              <div id="ram-legend" class="legend"></div>
+              <div class="commit">
+                <div class="ram-line"><b id="commit-num">…</b> <span class="muted">reserved by programs</span></div>
+                <div class="meter"><span id="commit-bar"></span></div>
+                <div id="commit-text" class="muted small"></div>
+              </div>
+            </div>
+            <div class="chart-card">
+              <div class="card-head"><div class="card-label">Last 2 minutes</div><div id="ram-now" class="muted small"></div></div>
+              <div class="chart-wrap"><canvas id="ram-chart"></canvas></div>
+            </div>
+          </div>
+          <div id="ram-advice" class="advice"></div>
+          <div class="ram-bottom">
+            <div class="panel list-panel">
+              <div class="panel-head"><div class="card-label">Programs</div><div id="prog-count" class="muted small"></div></div>
+              <div id="prog-list" class="prog-list"></div>
+              <button id="prog-more" class="ghost more" hidden>Show all</button>
+            </div>
+            <div class="panel list-panel startup-panel">
+              <div class="panel-head"><div class="card-label">Startup apps</div><div id="startup-count" class="muted small"></div></div>
+              <div id="startup-list" class="startup-list"><div class="muted small pad">Loading…</div></div>
+              <div class="muted small pad foot">Changes apply the next time you sign in.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Cleaner -->
+      <section id="tab-clean" class="tab">
+        <header class="page-head">
+          <h1>Cleaner</h1>
+          <div class="actions">
+            <button id="admin-btn" class="ghost" hidden>Restart as administrator</button>
+            <button id="analyze-btn" class="ghost">Re-check sizes</button>
+            <button id="select-safe" class="ghost">Select recommended</button>
+            <button id="select-none" class="ghost">Select none</button>
+          </div>
+        </header>
+        <div id="clean-status" class="status-line"></div>
+        <div class="clean-body">
+          <div id="clean-list" class="clean-list"></div>
+          <aside class="side">
+            <div class="card">
+              <div class="card-label">Selected to clean</div>
+              <div id="clean-total" class="big-num">0 B</div>
+              <div id="clean-count" class="muted"></div>
+              <button id="clean-btn" class="primary wide" disabled>Clean selected</button>
+              <div class="muted small">You'll be asked before anything is deleted.</div>
+            </div>
+            <div class="card">
+              <div class="card-label">Recycle Bin</div>
+              <div id="bin-size" class="big-num">0 B</div>
+              <button id="bin-btn" class="danger wide" disabled>Empty Recycle Bin</button>
+            </div>
+            <div class="card">
+              <div class="card-label">Windows tools</div>
+              <button id="cleanmgr-btn" class="wide">Disk Cleanup</button>
+              <button id="storage-btn" class="wide">Storage settings</button>
+            </div>
+          </aside>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="format.js"></script>
+  <script src="treemap.js"></script>
+  <script src="app.js"></script>
+  <script src="ram.js"></script>
+  <script src="dupes.js"></script>
+  <script src="leftovers.js"></script>
+  <script src="uninstall.js"></script>
+  <script src="games.js"></script>
+  <script src="security.js"></script>
+</body>
+</html>
