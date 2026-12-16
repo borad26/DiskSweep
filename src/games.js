@@ -279,7 +279,9 @@ async function takeMap(roots, onProgress, scannerRef) {
     const sc = new Scanner();
     scannerRef.current = sc;
     await sc.scan(root, (p) => onProgress({ phase: 'scan', root, files: files + p.files, bytes: p.bytes, current: p.current }),
-      { locked: false }); // the page file changes size by itself, which says nothing about a game
+      // The page file changes size by itself, which says nothing about a game. Always the same
+      // reader, so two maps can be compared.
+      { fast: false, locked: false });
     if (sc.cancelled) return null;
     files += sc.stats.files;
     for (const n of sc.nodes) {

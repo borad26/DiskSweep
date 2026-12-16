@@ -2,6 +2,7 @@
 // Symlinks and junctions are skipped so nothing is counted twice.
 const fsp = require('fs').promises;
 const path = require('path');
+const { fastScan } = require('./fastscan');
 const { isCloudFolder } = require('./fsutil');
 const { sizesFromListing, windowsNeeds } = require('./lockedfiles');
 
@@ -39,25 +40,77 @@ class Scanner {
 
   cancel() {
     this.cancelled = true;
+    if (this.helper) this.helper.stop();
   }
 
+  // fast: try the quick folder reader first. If it can't run on this PC or stops halfway,
+  // the scan starts over with the slower one below.
   // locked: also count files Windows won't let us open, like pagefile.sys.
-  async scan(rootPath, onProgress, { locked = true } = {}) {
+  async scan(rootPath, onProgress, { fast = true, locked = true } = {}) {
+    this.cancelled = false;
+    this.running = true;
+    this.started = Date.now();
+    this.reset(rootPath);
+    const timer = setInterval(() => onProgress && onProgress(this.progress()), 200);
+
+    const read = fast && (await this.readFast(rootPath));
+    if (!read && !this.cancelled) {
+      this.reset(rootPath);
+      await this.readSlow();
+      if (locked && !this.cancelled) await this.addLocked();
+    }
+    clearInterval(timer);
+    this.aggregate();
+    this.bigFiles.sort((a, b) => b.size - a.size);
+    this.bigFiles.length = Math.min(this.bigFiles.length, BIG_FILE_LIMIT);
+    this.running = false;
+    this.stats.elapsed = Date.now() - this.stats.started;
+    this.stats.cancelled = this.cancelled;
+    return this.summary();
+  }
+
+  reset(rootPath) {
     this.nodes = [];
     this.unread = new Map(); // path -> folder node
     this.bigFiles = [];
     this.bigThreshold = 0;
-    this.cancelled = false;
-    this.running = true;
-    this.stats = { files: 0, dirs: 1, bytes: 0, errors: 0, started: Date.now(), current: rootPath };
+    this.stats = { files: 0, dirs: 1, bytes: 0, errors: 0, started: this.started, current: rootPath };
+    this.root = this.makeNode(rootPath.replace(/[\\/]+$/, '') || rootPath, null, rootPath);
+  }
 
-    const rootName = rootPath.replace(/[\\/]+$/, '') || rootPath;
-    this.root = this.makeNode(rootName, null, rootPath);
+  // Returns true if the whole tree was read.
+  async readFast(rootPath) {
+    const byId = [this.root]; // the reader's own folder numbers
+    this.helper = fastScan(path.resolve(rootPath), ([kind, id, a, b, name]) => {
+      if (this.cancelled) return;
+      if (kind === 'D') {
+        const parent = byId[a];
+        byId[id] = this.makeNode(b, parent, path.join(parent.path, b));
+        this.stats.dirs++;
+        return;
+      }
+      const node = byId[id];
+      if (kind === 'F') {
+        const size = Number(a);
+        if (size > this.bigThreshold) this.addBigFile(path.join(node.path, name), name, { size, mtimeMs: Number(b) }, node);
+      } else if (kind === 'R') {
+        node.error = a === '1';
+        node.fileCount = Number(b);
+        node.fileBytes = Number(name);
+        this.stats.errors += Number(a);
+        this.stats.files += node.fileCount;
+        this.stats.bytes += node.fileBytes;
+        this.stats.current = node.path;
+      }
+    });
+    const ok = await this.helper.done;
+    this.helper = null;
+    return ok;
+  }
 
+  async readSlow() {
     const queue = [this.root];
     let active = 0;
-    const timer = setInterval(() => onProgress && onProgress(this.progress()), 200);
-
     await new Promise((resolve) => {
       const pump = () => {
         while (!this.cancelled && active < DIR_CONCURRENCY && queue.length) {
@@ -72,16 +125,6 @@ class Scanner {
       };
       pump();
     });
-
-    if (locked && !this.cancelled) await this.addLocked();
-    clearInterval(timer);
-    this.aggregate();
-    this.bigFiles.sort((a, b) => b.size - a.size);
-    this.bigFiles.length = Math.min(this.bigFiles.length, BIG_FILE_LIMIT);
-    this.running = false;
-    this.stats.elapsed = Date.now() - this.stats.started;
-    this.stats.cancelled = this.cancelled;
-    return this.summary();
   }
 
   async readDir(node, queue) {
