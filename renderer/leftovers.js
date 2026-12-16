@@ -36,7 +36,9 @@
       ? 'Reading your installed programs and games…'
       : p.phase === 'walk'
         ? `Looking through folders… ${fmt.count(p.folders)} so far, ${fmt.count(p.found)} found. ${p.current}`
-        : `Measuring what was found… ${p.current}`;
+        : p.phase === 'programs'
+          ? `Checking which programs are setup files… ${fmt.count(p.done || 0)} of ${fmt.count(p.total || 0)}`
+          : `Measuring what was found… ${p.current}`;
     $('#left-status').textContent = text;
   });
 
@@ -63,7 +65,9 @@
       `${r.cancelled ? 'Stopped' : 'Done'}: looked through ${fmt.count(r.folders)} folders in ${fmt.duration(r.elapsed)} ` +
       `and compared against ${fmt.count(r.installedCount)} installed programs and games. ` +
       `Found ${fmt.count(r.items.length)} leftover${r.items.length === 1 ? '' : 's'}` +
-      (r.items.length ? `, ${fmt.count(safe)} of them safe to remove.` : '.');
+      (r.items.length ? `, ${fmt.count(safe)} of them safe to remove.` : '.') +
+      (r.unchecked ? ` ${fmt.count(r.unchecked)} programs couldn't be checked, so try again when the PC is less busy.` : '') +
+      (r.stuck.length ? ` Skipped because Windows didn't respond: ${r.stuck.join(', ')}` : '');
     render();
   }
 

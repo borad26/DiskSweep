@@ -4,10 +4,14 @@
 const fsp = require('fs').promises;
 const path = require('path');
 const os = require('os');
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 const { isCloudFolder } = require('./fsutil');
 
 const MB = 1024 * 1024;
+const FOLDER_LIMIT = 30000; // ms; a sleeping hard disk needs about 10 seconds to wake up
+const ITEM_LIMIT = 120000;
+const PROGRAM_LIMIT = 60000; // starting PowerShell alone can take a while on a busy PC
+const MAX_STUCK = 3; // each stuck folder keeps one of Node's four file threads busy
 
 // Folders that are never searched: Windows, installed programs and games, app data.
 const SKIP_NAMES = new Set([
@@ -83,7 +87,7 @@ function listInstalled() {
     execFile(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(INSTALLED_SCRIPT, 'utf16le').toString('base64')],
-      { windowsHide: true, timeout: 60000, maxBuffer: 8 * MB },
+      { windowsHide: true, timeout: 120000, maxBuffer: 8 * MB },
       (err, stdout) => {
         try {
           resolve(JSON.parse(String(stdout).trim() || '[]'));
@@ -162,35 +166,63 @@ function matcher(installedNames) {
 
 // Setup file details
 
+// Takes the paths on stdin: a long list doesn't fit on a command line.
 const VERSION_SCRIPT = `
 $ErrorActionPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
-$paths = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__PATHS__')) | ConvertFrom-Json
-$out = foreach ($p in $paths) {
+$paths = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())) | ConvertFrom-Json
+foreach ($p in $paths) {
+  $v = $null
   $v = [Diagnostics.FileVersionInfo]::GetVersionInfo($p)
-  @{ p = $v.ProductName; d = $v.FileDescription; c = $v.CompanyName; o = $v.OriginalFilename }
+  [Console]::Out.WriteLine((ConvertTo-Json @{ p = $v.ProductName; d = $v.FileDescription; c = $v.CompanyName; o = $v.OriginalFilename } -Compress))
 }
-ConvertTo-Json -InputObject @($out) -Compress
 `;
 
-function versionInfo(paths) {
-  if (!paths.length) return Promise.resolve([]);
-  const script = VERSION_SCRIPT.replace('__PATHS__', Buffer.from(JSON.stringify(paths)).toString('base64'));
+// One result per path, in order. Stops after `idle` ms without a new one, so the results
+// can be shorter than the list when a file doesn't respond.
+function readVersions(paths, { signal, onCount, idle }) {
   return new Promise((resolve) => {
-    execFile(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
-      { windowsHide: true, timeout: 60000, maxBuffer: 8 * MB },
-      (err, stdout) => {
+    const out = [];
+    const child = spawn('powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(VERSION_SCRIPT, 'utf16le').toString('base64')],
+      { windowsHide: true, signal });
+    let timer = setTimeout(() => child.kill(), idle);
+    let rest = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      clearTimeout(timer);
+      timer = setTimeout(() => child.kill(), idle);
+      const lines = (rest + chunk).split('\n');
+      rest = lines.pop();
+      for (const line of lines) {
         try {
-          const r = JSON.parse(String(stdout).trim() || '[]');
-          resolve(Array.isArray(r) ? r : [r]);
+          out.push(JSON.parse(line.replace(/^\uFEFF/, '')));
         } catch {
-          resolve([]);
+          out.push({});
         }
       }
-    );
+      onCount(out.length);
+    });
+    child.stderr.resume();
+    const end = () => {
+      clearTimeout(timer);
+      resolve(out);
+    };
+    child.on('error', end);
+    child.on('close', end);
+    child.stdin.on('error', () => {});
+    child.stdin.end(Buffer.from(JSON.stringify(paths)).toString('base64'));
   });
+}
+
+async function versionInfo(paths, { signal, onCount = () => {}, idle = PROGRAM_LIMIT } = {}) {
+  const out = [];
+  for (let tries = 0; tries < 4 && out.length < paths.length && !(signal && signal.aborted); tries++) {
+    const before = out.length;
+    out.push(...(await readVersions(paths.slice(before), { signal, idle, onCount: (n) => onCount(before + n) })));
+    if (out.length < paths.length) out.push(null); // skip the file it got stuck on
+  }
+  return out;
 }
 
 // "Opera installer" -> "Opera", "Steam Setup" -> "Steam"
@@ -283,11 +315,14 @@ async function zipMatchesFolder(file, dir) {
       return false;
     }
   };
-  for (const e of entries) {
+  const unpacked = async (e) => {
     if (e.name.split('/').includes('..')) return false;
     // Some programs drop the zip's own top folder when they unpack it.
     const inner = e.name.slice(e.name.indexOf('/') + 1);
-    if (!(await same(path.join(dir, e.name), e.size)) && !(await same(path.join(dir, inner), e.size))) return false;
+    return (await same(path.join(dir, e.name), e.size)) || same(path.join(dir, inner), e.size);
+  };
+  for (let i = 0; i < entries.length; i += 64) {
+    if ((await Promise.all(entries.slice(i, i + 64).map(unpacked))).includes(false)) return false;
   }
   return true;
 }
@@ -309,6 +344,17 @@ async function extractedFolder(it) {
     }
   }
   return null;
+}
+
+// Files that are only in the cloud take no space here, and reading one downloads all of it.
+// They have a size but nothing stored on the disk.
+async function onlyInCloud(it) {
+  try {
+    const st = await fsp.lstat(it.path);
+    return st.isFile() && st.size > 4096 && st.blocks === 0;
+  } catch {
+    return false;
+  }
 }
 
 function commonRoots() {
@@ -333,17 +379,32 @@ class LeftoverFinder {
 
   cancel() {
     this.cancelled = true;
+    if (this.abort) this.abort.abort();
+    if (this.giveUp) this.giveUp();
+  }
+
+  // Waits for `work`, but not longer than `ms` and not after Stop was pressed. Windows can
+  // take forever to answer for a broken drive or a network folder that is gone.
+  guard(work, ms) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('stuck')), ms);
+      this.giveUp = () => reject(new Error('stopped'));
+      if (this.cancelled) this.giveUp();
+      work.then(resolve, reject).finally(() => clearTimeout(timer));
+    });
   }
 
   // mode: 'common' (Downloads, Desktop, Documents, Videos, drive roots) or a folder path to search fully.
   async find(mode, drives, onProgress = () => {}) {
     this.running = true;
     this.cancelled = false;
+    this.abort = new AbortController();
+    const stuck = [];
     const started = Date.now();
     const stats = { phase: 'installed', folders: 0, found: 0, current: '' };
     const tick = setInterval(() => onProgress({ ...stats }), 250);
     try {
-      const installed = await listInstalled();
+      const installed = await this.guard(listInstalled(), 130000).catch(() => []);
       const match = matcher(installed);
       stats.phase = 'walk';
 
@@ -352,11 +413,11 @@ class LeftoverFinder {
         : [{ dir: mode, depth: Infinity }];
 
       const seen = new Set();
-      const items = [];
+      const candidates = [];
       const exeCandidates = [];
       for (const root of roots) {
         const stack = [{ dir: root.dir, depth: 0 }];
-        while (stack.length && !this.cancelled) {
+        while (stack.length && !this.cancelled && stuck.length < MAX_STUCK) {
           const { dir, depth } = stack.pop();
           const key = dir.toLowerCase();
           if (seen.has(key)) continue;
@@ -365,8 +426,9 @@ class LeftoverFinder {
           stats.folders++;
           let entries;
           try {
-            entries = await fsp.readdir(dir, { withFileTypes: true });
-          } catch {
+            entries = await this.guard(fsp.readdir(dir, { withFileTypes: true }), FOLDER_LIMIT);
+          } catch (err) {
+            if (err.message === 'stuck') stuck.push(dir);
             continue;
           }
           const files = entries.filter((e) => e.isFile()).map((e) => e.name);
@@ -379,7 +441,7 @@ class LeftoverFinder {
           const parts = files.filter((f) => PART.test(f));
           const isRoot = depth === 0 && mode === 'common';
           if (setups.length && parts.length >= 2 && !isRoot) {
-            items.push({ kind: 'repack', path: dir, name: path.basename(dir), detail: `${setups[0]} with ${parts.length} data parts` });
+            candidates.push({ kind: 'repack', path: dir, name: path.basename(dir), detail: `${setups[0]} with ${parts.length} data parts` });
             stats.found++;
             continue;
           }
@@ -406,18 +468,18 @@ class LeftoverFinder {
             }
             else if (ARCHIVE_EXT.has(ext)) kind = 'archive';
             if (!kind) continue;
-            items.push({ kind, path: full, name: f });
+            candidates.push({ kind, path: full, name: f });
             stats.found++;
           }
           for (const [base, list] of multipart) {
             if (list.length < 2) continue;
-            items.push({ kind: 'archive', path: list[0], parts: list, name: `${base} (${list.length} parts)` });
+            candidates.push({ kind: 'archive', path: list[0], parts: list, name: `${base} (${list.length} parts)` });
             stats.found++;
           }
 
           if (depth + 1 <= root.depth) {
             for (const e of entries) {
-              if (e.isSymbolicLink() ? !(await isCloudFolder(path.join(dir, e.name))) : !e.isDirectory()) continue;
+              if (e.isSymbolicLink() ? !(await this.guard(isCloudFolder(path.join(dir, e.name)), FOLDER_LIMIT).catch(() => false)) : !e.isDirectory()) continue;
               if (SKIP_NAMES.has(e.name.toLowerCase())) continue;
               stack.push({ dir: path.join(dir, e.name), depth: depth + 1 });
             }
@@ -426,10 +488,22 @@ class LeftoverFinder {
       }
 
       // Read the product name built into each program, and keep the ones that are setup programs.
-      stats.phase = 'measure';
-      stats.current = 'reading setup file details';
-      const exes = [...items.filter((it) => it.kind === 'installer'), ...exeCandidates];
-      const info = await versionInfo(exes.map((it) => it.path));
+      stats.phase = 'programs';
+      const here = async (list) => {
+        const out = [];
+        for (let i = 0; i < list.length && !this.cancelled; i += 64) {
+          const part = list.slice(i, i + 64);
+          const cloud = await this.guard(Promise.all(part.map(onlyInCloud)), FOLDER_LIMIT).catch(() => part.map(() => true));
+          out.push(...part.filter((_, n) => !cloud[n]));
+        }
+        return out;
+      };
+      const items = await here(candidates);
+      const exes = [...items.filter((it) => it.kind === 'installer'), ...(await here(exeCandidates))];
+      stats.done = 0;
+      stats.total = exes.length;
+      const info = await versionInfo(exes.map((it) => it.path), { signal: this.abort.signal, onCount: (n) => { stats.done = n; } });
+      const unchecked = this.cancelled ? 0 : exes.filter((_, i) => !info[i]).length;
       exes.forEach((it, i) => {
         const v = info[i] || {};
         it.product = cleanProduct(v.p || v.d || '');
@@ -447,8 +521,8 @@ class LeftoverFinder {
       });
 
       // Sizes, dates and the installed check.
-      for (const it of items) {
-        if (this.cancelled) break;
+      stats.phase = 'measure';
+      const check = async (it) => {
         stats.current = it.path;
         const paths = it.parts || [it.path];
         it.size = 0;
@@ -484,10 +558,20 @@ class LeftoverFinder {
         } else {
           it.status = 'not-installed';
         }
+      };
+      const checked = [];
+      for (const it of items) {
+        if (this.cancelled) break;
+        try {
+          await this.guard(check(it), ITEM_LIMIT);
+          checked.push(it);
+        } catch (err) {
+          if (err.message === 'stuck') stuck.push(it.path);
+        }
       }
 
       // Setup files are listed at any size; everything else from 1 MB.
-      const kept = items.filter((it) => it.kind === 'torrent' || it.kind === 'installer' || it.size >= MB);
+      const kept = checked.filter((it) => it.kind === 'torrent' || it.kind === 'installer' || it.size >= MB);
       kept.sort((a, b) => b.size - a.size);
       return {
         cancelled: this.cancelled,
@@ -495,6 +579,8 @@ class LeftoverFinder {
         folders: stats.folders,
         installedCount: installed.length,
         items: kept,
+        stuck,
+        unchecked,
       };
     } finally {
       clearInterval(tick);
@@ -503,4 +589,4 @@ class LeftoverFinder {
   }
 }
 
-module.exports = { LeftoverFinder, tokens, matcher, listInstalled, zipMatchesFolder };
+module.exports = { LeftoverFinder, tokens, matcher, listInstalled, zipMatchesFolder, versionInfo };

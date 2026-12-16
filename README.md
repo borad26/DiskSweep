@@ -50,6 +50,9 @@ button, because those only push memory out to disk.
 `photo.jpg.exe`. DiskSweep has no virus engine of its own and never changes Defender's
 settings.
 
+**Appearance.** Light or dark, and your own colours: drag up to three dots around a colour wheel
+and they blend into the background. The disk map can use them too.
+
 ![Duplicates](docs/duplicates.png)
 
 ## Before you delete things

@@ -11,33 +11,24 @@
     <img class="app-icon" src="../build/icon.png" alt="">
     <span class="app-name">DiskSweep</span>
     <span id="app-version" class="app-version"></span>
+    <div id="drives" class="drives"></div>
   </div>
 
-  <div class="shell">
-    <!-- Sidebar -->
-    <aside class="sidebar">
-      <nav class="nav" role="tablist">
-        <div class="nav-group">
-          <div class="nav-label">What's using space</div>
-          <button class="tab-btn active" data-tab="map" role="tab">Disk map</button>
-          <button class="tab-btn" data-tab="files" role="tab">Large files</button>
-          <button class="tab-btn" data-tab="dupes" role="tab">Duplicates</button>
-        </div>
-        <div class="nav-group">
-          <div class="nav-label">Free some up</div>
-          <button class="tab-btn" data-tab="clean" role="tab">Cleaner</button>
-          <button class="tab-btn" data-tab="left" role="tab">Leftovers</button>
-          <button class="tab-btn" data-tab="un" role="tab">Uninstall</button>
-          <button class="tab-btn" data-tab="games" role="tab">Games</button>
-        </div>
-        <div class="nav-group">
-          <div class="nav-label">This PC</div>
-          <button class="tab-btn" data-tab="ram" role="tab">Memory</button>
-          <button class="tab-btn" data-tab="sec" role="tab">Security</button>
-        </div>
-      </nav>
-      <div id="drives" class="drives"></div>
-    </aside>
+  <nav class="menu" role="tablist">
+    <button class="tab-btn active" data-tab="map" role="tab">Disk map</button>
+    <button class="tab-btn" data-tab="files" role="tab">Large files</button>
+    <button class="tab-btn" data-tab="dupes" role="tab">Duplicates</button>
+    <span class="gap"></span>
+    <button class="tab-btn" data-tab="clean" role="tab">Cleaner</button>
+    <button class="tab-btn" data-tab="left" role="tab">Leftovers</button>
+    <button class="tab-btn" data-tab="un" role="tab">Uninstall</button>
+    <button class="tab-btn" data-tab="games" role="tab">Games</button>
+    <span class="gap"></span>
+    <button class="tab-btn" data-tab="ram" role="tab">Memory</button>
+    <button class="tab-btn" data-tab="sec" role="tab">Security</button>
+    <span class="spacer"></span>
+    <button class="tab-btn" data-tab="look" role="tab">Appearance</button>
+  </nav>
 
     <main>
       <!-- Disk map -->
@@ -391,10 +382,52 @@
           </aside>
         </div>
       </section>
+
+      <!-- Appearance -->
+      <section id="tab-look" class="tab">
+        <header class="page-head">
+          <h1>Appearance</h1>
+          <div class="actions"><button id="look-reset">Back to default</button></div>
+        </header>
+        <div class="look-list">
+          <fieldset>
+            <legend>Mode</legend>
+            <label class="check"><input type="radio" name="theme" value="system"> Same as Windows</label>
+            <label class="check"><input type="radio" name="theme" value="light"> Light</label>
+            <label class="check"><input type="radio" name="theme" value="dark"> Dark</label>
+          </fieldset>
+          <fieldset>
+            <legend>Colours</legend>
+            <div id="look-swatches" class="swatches"></div>
+            <div class="mixer">
+              <div id="look-wheel" class="wheel"><canvas width="440" height="440"></canvas></div>
+              <div class="mixer-side">
+                <div class="muted small">Drag a dot to any colour. Add more dots to blend up to three.</div>
+                <div class="btn-row">
+                  <button id="look-add">Add a colour</button>
+                  <button id="look-remove">Remove</button>
+                  <button id="look-random">Surprise me</button>
+                </div>
+                <label class="check"><input type="checkbox" id="look-linked"> Move them together</label>
+                <div class="slide"><span id="look-which">Main colour</span><input type="text" id="look-code" maxlength="7" spellcheck="false" aria-label="Colour code"></div>
+                <label class="slide"><span>Brightness</span><input type="range" id="look-bright" min="0" max="100"></label>
+                <label class="slide"><span>Background</span><input type="range" id="look-strength" min="0" max="100"></label>
+                <div class="muted small">Hard to read colours are adjusted a little where there is text on them.</div>
+              </div>
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend>Disk map</legend>
+            <label class="check"><input type="radio" name="map" value="mixed"> Mixed colours</label>
+            <label class="check"><input type="radio" name="map" value="accent"> Your colours</label>
+            <label class="check"><input type="radio" name="map" value="grey"> Grey</label>
+          </fieldset>
+        </div>
+      </section>
     </main>
-  </div>
 
   <script src="format.js"></script>
+  <script src="look.js"></script>
   <script src="treemap.js"></script>
   <script src="app.js"></script>
   <script src="ram.js"></script>

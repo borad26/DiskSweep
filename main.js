@@ -7,6 +7,7 @@ const { Scanner } = require('./src/scanner');
 const { windowsNeeds } = require('./src/lockedfiles');
 const cleaner = require('./src/cleaner');
 const memory = require('./src/memory');
+const settingsFile = require('./src/settings');
 const { DuplicateFinder, isProgramFile } = require('./src/duplicates');
 
 const scanner = new Scanner();
@@ -56,6 +57,8 @@ function getUninstaller() {
   return uninstaller;
 }
 let win;
+let settings = settingsFile.clean();
+const settingsPath = () => path.join(process.env.DISKSWEEP_SELFTEST || app.getPath('userData'), 'settings.json');
 // Lets Windows show notifications under DiskSweep's name and icon.
 if (process.platform === 'win32') app.setAppUserModelId('app.disksweep.desktop');
 
@@ -79,12 +82,13 @@ function fmt(bytes) {
 // The title bar buttons are drawn by Windows, so they need the theme's colours too.
 function windowColors() {
   return nativeTheme.shouldUseDarkColors
-    ? { color: '#181818', symbolColor: '#ececec', height: 36 }
-    : { color: '#f2f2f1', symbolColor: '#1c1c1c', height: 36 };
+    ? { color: settings.titleBar.dark, symbolColor: '#ececec', height: 36 }
+    : { color: settings.titleBar.light, symbolColor: '#1c1c1c', height: 36 };
 }
 
 function createWindow() {
-  if (process.env.DISKSWEEP_THEME) nativeTheme.themeSource = process.env.DISKSWEEP_THEME; // light or dark, for testing
+  settings = settingsFile.load(settingsPath());
+  nativeTheme.themeSource = process.env.DISKSWEEP_THEME || settings.theme; // the variable is for testing
   win = new BrowserWindow({
     width: 1440,
     height: 900,
@@ -166,6 +170,15 @@ async function listDrives() {
   return out;
 }
 
+// Long jobs report a failure as { error }, so the page can show it instead of waiting forever.
+const job = (fn) => async (...args) => {
+  try {
+    return await fn(...args);
+  } catch (err) {
+    return { error: `Something went wrong: ${err.message}` };
+  }
+};
+
 // Drives and scanning
 
 ipcMain.handle('drives:list', listDrives);
@@ -175,12 +188,14 @@ ipcMain.handle('folder:pick', async () => {
   return r.canceled ? null : r.filePaths[0];
 });
 
-ipcMain.handle('scan:start', async (e, root) => {
+ipcMain.handle('scan:start', job(async (e, root) => {
   if (scanner.running) return { error: 'A scan is already running.' };
   return scanner.scan(root, (p) => {
     if (!e.sender.isDestroyed()) e.sender.send('scan:progress', p);
+  }).finally(() => {
+    scanner.running = false;
   });
-});
+}));
 ipcMain.handle('scan:cancel', () => scanner.cancel());
 ipcMain.handle('scan:node', (e, id, depth) => scanner.getNode(id, depth));
 ipcMain.handle('scan:trail', (e, id) => scanner.getTrail(id));
@@ -327,7 +342,7 @@ public static class DsIcon {
   public static extern uint ExtractIconEx(string file, int index, IntPtr[] large, IntPtr[] small, uint count);
 }
 "@
-$paths = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__PATHS__')) | ConvertFrom-Json
+$paths = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())) | ConvertFrom-Json
 foreach ($p in $paths) {
   $out = ''
   if ((Test-Path -LiteralPath $p) -and [DsIcon]::ExtractIconEx($p, -1, $null, $null, 0) -gt 0) {
@@ -358,16 +373,18 @@ function flushIcons() {
   iconQueue = new Map();
   const paths = [...batch.keys()];
   const done = (urls) => paths.forEach((p, i) => batch.get(p).forEach((r) => r(urls[i] || null)));
-  const script = ICON_SCRIPT.replace('__PATHS__', Buffer.from(JSON.stringify(paths)).toString('base64'));
-  require('child_process').execFile(
+  const child = require('child_process').execFile(
     'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
-    { windowsHide: true, timeout: 30000, maxBuffer: 16 * 1024 * 1024 },
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(ICON_SCRIPT, 'utf16le').toString('base64')],
+    { windowsHide: true, timeout: 30000, maxBuffer: 64 * 1024 * 1024 },
     (err, stdout) => {
       const lines = String(stdout || '').split(/\r?\n/);
       done(paths.map((_, i) => (lines[i] && lines[i].trim() ? `data:image/png;base64,${lines[i].trim()}` : null)));
     }
   );
+  child.stdin.on('error', () => {});
+  // On stdin, because a long list doesn't fit on a command line.
+  child.stdin.end(Buffer.from(JSON.stringify(paths)).toString('base64'));
 }
 
 let genericPng;
@@ -410,12 +427,12 @@ ipcMain.handle('startup:set', (e, item, enabled) => memory.setStartup(item, enab
 
 ipcMain.handle('sys:home', () => os.homedir());
 
-ipcMain.handle('dupes:find', async (e, root, opts) => {
+ipcMain.handle('dupes:find', job(async (e, root, opts) => {
   if (dupes.running) return { error: 'A search is already running.' };
   return dupes.find(root, opts, (p) => {
     if (!e.sender.isDestroyed()) e.sender.send('dupes:progress', p);
   });
-});
+}));
 ipcMain.handle('dupes:cancel', () => dupes.cancel());
 
 ipcMain.handle('dupes:trash', async (e, { paths, total }) => {
@@ -445,7 +462,7 @@ ipcMain.handle('dupes:trash', async (e, { paths, total }) => {
 
 // Leftover installers
 
-ipcMain.handle('left:find', async (e, mode) => {
+ipcMain.handle('left:find', job(async (e, mode) => {
   if (leftovers.running) return { error: 'A search is already running.' };
   const drives = (await listDrives()).map((d) => d.root);
   const r = await leftovers.find(mode, drives, (p) => {
@@ -453,7 +470,7 @@ ipcMain.handle('left:find', async (e, mode) => {
   });
   notifyLeftovers(r);
   return r;
-});
+}));
 
 // A Windows notification with what the scan found, so it's seen even if DiskSweep is in the background.
 function notifyLeftovers(r) {
@@ -531,8 +548,8 @@ ipcMain.handle('games:list', async () => {
 const gamesProgress = (e) => (p) => {
   if (!e.sender.isDestroyed()) e.sender.send('games:progress', p);
 };
-ipcMain.handle('games:track-start', (e, label) => getTracker().start(label, listDrives, gamesProgress(e)));
-ipcMain.handle('games:track-check', (e) => getTracker().check(listDrives, gamesProgress(e)));
+ipcMain.handle('games:track-start', job((e, label) => getTracker().start(label, listDrives, gamesProgress(e))));
+ipcMain.handle('games:track-check', job((e) => getTracker().check(listDrives, gamesProgress(e))));
 ipcMain.handle('games:track-stop', () => getTracker().stop());
 ipcMain.handle('games:cancel', () => getTracker().cancel());
 
@@ -573,6 +590,17 @@ ipcMain.handle('games:delete', async (e, { items }) => {
 // Uninstall
 
 ipcMain.handle('app:version', () => app.getVersion());
+
+// Asked for while the page loads, so it never shows the wrong colours first.
+ipcMain.on('settings:get', (e) => {
+  e.returnValue = settings;
+});
+ipcMain.handle('settings:save', (e, s) => {
+  settings = settingsFile.clean(s);
+  settingsFile.save(settingsPath(), settings);
+  nativeTheme.themeSource = settings.theme;
+  win.setTitleBarOverlay(windowColors());
+});
 ipcMain.handle('uninst:list', () => getUninstaller().list());
 ipcMain.handle('uninst:size', (e, id) => getUninstaller().sizeOf(id));
 ipcMain.handle('uninst:state', (e, id) => getUninstaller().state(id));
@@ -765,6 +793,8 @@ async function selfTest() {
         await win.webContents.executeJavaScript(`window.__selftestSecurity(${JSON.stringify(process.env.DISKSWEEP_SELFTEST_SECURITY)})`);
         await shot('4d-security.png');
       }
+      await win.webContents.executeJavaScript(`document.querySelector('[data-tab="look"]').click()`);
+      await shot('6-appearance.png');
       await win.webContents.executeJavaScript(`document.querySelector('[data-tab="ram"]').click()`);
       await new Promise((r) => setTimeout(r, 12000));
       await shot('5-ram.png');

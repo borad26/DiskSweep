@@ -50,6 +50,8 @@ contextBridge.exposeInMainWorld('api', {
   uninstallGame: call('games:uninstall'),
   deleteGameLeftovers: call('games:delete'),
   version: call('app:version'),
+  settings: () => ipcRenderer.sendSync('settings:get'),
+  saveSettings: call('settings:save'),
   uninstList: call('uninst:list'),
   uninstSize: call('uninst:size'),
   uninstStart: call('uninst:start'),

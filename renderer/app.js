@@ -37,11 +37,9 @@ async function refreshDrives() {
       const used = d.total - d.free;
       const p = d.total ? used / d.total : 0;
       return el('div', { class: 'drive', title: `${fmt.bytes(used)} used of ${fmt.bytes(d.total)}` },
-        el('div', { class: 'd-top' },
-          el('b', { text: d.root.slice(0, 2) }),
-          el('span', { class: 'd-pct', text: `${Math.round(p * 100)}% full` })),
+        el('b', { text: d.root.slice(0, 2) }),
         el('div', { class: 'meter' }, el('span', { class: p > 0.9 ? 'full' : p > 0.75 ? 'high' : '', style: { width: `${p * 100}%` } })),
-        el('div', { class: 'free', text: `${fmt.bytes(d.free)} free of ${fmt.bytes(d.total)}` }));
+        el('span', { class: 'free', text: `${fmt.bytes(d.free)} free` }));
     })
   );
   const sel = $('#drive-select');

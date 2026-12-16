@@ -1,4 +1,4 @@
-/* global api, fmt, el, $ */
+/* global api, fmt, el, $, darkMode, look */
 // Memory page: live RAM breakdown, usage chart, programs, startup apps, advice.
 (() => {
   const HISTORY = 120; // seconds
@@ -80,8 +80,8 @@
     const cw = W - pad.l - pad.r;
     const ch = H - pad.t - pad.b;
     const ink = darkMode.matches
-      ? { grid: '#333333', label: '#a6a6a3', fill: '#4a3d1e', line: '#e3ad33' }
-      : { grid: '#e2e2e0', label: '#5f5f5c', fill: '#fbe9bd', line: '#c58d0c' };
+      ? { grid: '#333333', label: '#a6a6a3', ...look.chart() }
+      : { grid: '#e2e2e0', label: '#5f5f5c', ...look.chart() };
     ctx.font = '12px "Segoe UI", sans-serif';
     ctx.textBaseline = 'middle';
     for (const f of [0, 0.5, 1]) {
@@ -310,5 +310,6 @@
     },
   };
   darkMode.addEventListener('change', () => s.visible && drawChart());
+  window.addEventListener('look', () => s.visible && drawChart());
   new ResizeObserver(() => s.visible && drawChart()).observe($('#ram-chart'));
 })();

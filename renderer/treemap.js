@@ -1,3 +1,4 @@
+/* global darkMode, look, fmt */
 // Disk map: one box per folder, with that folder's own subfolders drawn inside it.
 // Click a box, outer or inner, to zoom in.
 
@@ -88,6 +89,7 @@ class Treemap {
     this.onClick = onClick;
     new ResizeObserver(() => this.draw()).observe(canvas);
     darkMode.addEventListener('change', () => this.draw());
+    window.addEventListener('look', () => this.draw());
     canvas.addEventListener('mousemove', (e) => this.move(e));
     canvas.addEventListener('mouseleave', () => {
       this.setHover(null);
@@ -166,7 +168,7 @@ class Treemap {
       ctx.fillText('This folder is empty.', 16, 30);
       return;
     }
-    const palette = darkMode.matches ? COLORS.dark : COLORS.light;
+    const palette = look.mapColors() || (darkMode.matches ? COLORS.dark : COLORS.light);
     let colorIndex = 0;
     for (const r of squarify(items, 0, 0, W, H)) {
       this.tile(r, r.item.isFiles ? this.skin().files : palette[colorIndex++ % palette.length]);

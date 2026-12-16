@@ -1,7 +1,7 @@
 {
   "name": "disksweep",
   "productName": "DiskSweep",
-  "version": "0.3.2",
+  "version": "0.5.0",
   "description": "Shows what is filling up your Windows drive and helps you clear it out",
   "author": "DiskSweep",
   "main": "main.js",
