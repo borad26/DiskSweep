@@ -21,7 +21,13 @@ stranger's .exe, build it yourself (see below).
 ## The pages
 
 **Disk map.** Scan a drive and every folder becomes a box. Click to go in, Backspace to come
-back out.
+back out. Right-click a folder to open or delete it. Common folders get a short
+explanation and a hint whether they're safe to delete, and below the list you see how much space
+the scan couldn't look into.
+
+**What grew.** Every finished scan of a whole drive is saved (about 100 KB each, up to 30 per
+drive). Pick two dates to see which folders grew or shrank in between. The records hold folder
+names and sizes, stay on your PC, and can be deleted from the same page.
 
 **Large files.** The 500 biggest files from the last scan, with a filter. Windows' own
 `pagefile.sys` and `hiberfil.sys` are listed too, but can't be deleted from here.
@@ -59,6 +65,7 @@ and they blend into the background. The disk map can use them too.
 
 - Every delete asks first, and Cancel is the default button. You choose between the Recycle
   Bin and deleting permanently.
+- Windows, Program Files, Users and other folders Windows needs can't be deleted at all.
 - Game folders that look like they contain saves can't be deleted from the Games and Uninstall
   pages. The check goes by file and folder names, so it can miss an unusual one.
 - The temp folder cleaner skips anything newer than 24 hours.
@@ -70,12 +77,14 @@ and they blend into the background. The disk map can use them too.
 - Windows 10 and 11, 64-bit only. It's been used on Windows 11, not tested on 10.
 - Microsoft Store apps aren't on the Uninstall page. There's a button to Windows Settings.
 - Folders that need administrator rights show up as unreadable unless you run it as admin.
+- Comparing a scan from before 0.7.0 with a newer one leaves the Windows folder out, because older
+  versions counted some of its files twice.
 - The disk scan walks folders normally. It doesn't read the NTFS file table like WizTree does,
   so it's slower.
 
 ## Building it
 
-You need Node.js.
+You need Node.js. `npm test` runs the tests, which only touch their own temporary folder.
 
 ```powershell
 npm install

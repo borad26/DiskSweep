@@ -1,6 +1,6 @@
 // Known caches that are safe to empty. Each item only deletes the *contents*
 // of its folders, never the folder itself, and only paths listed here.
-const fs = require('fs');
+const fs = require('./realfs');
 const fsp = fs.promises;
 const path = require('path');
 const os = require('os');

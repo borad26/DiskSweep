@@ -1,7 +1,7 @@
 // Leftover installers: repack folders, setup files, disk images, archives and
 // .torrent files that stay behind after something was installed. Each find is
 // checked against the list of installed programs and games.
-const fsp = require('fs').promises;
+const fsp = require('./realfs').promises;
 const path = require('path');
 const os = require('os');
 const { execFile, spawn } = require('child_process');

@@ -1,5 +1,5 @@
 // Small helpers shared by the scanners.
-const fsp = require('fs').promises;
+const fsp = require('./realfs').promises;
 const { execFile } = require('child_process');
 
 // OneDrive (and other cloud) folders are "reparse points", so Node reports them as

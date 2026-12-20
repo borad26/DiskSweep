@@ -2,7 +2,7 @@
 // the folders it left behind. Folders are matched by the program's registered location or by
 // its exact name. Nothing is offered while the program is still installed, when another
 // program uses the folder, or when it holds files that look like saves.
-const fs = require('fs');
+const fs = require('./realfs');
 const fsp = fs.promises;
 const os = require('os');
 const path = require('path');

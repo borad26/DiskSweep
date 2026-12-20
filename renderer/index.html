@@ -16,6 +16,7 @@
 
   <nav class="menu" role="tablist">
     <button class="tab-btn active" data-tab="map" role="tab">Disk map</button>
+    <button class="tab-btn" data-tab="grew" role="tab">What grew</button>
     <button class="tab-btn" data-tab="files" role="tab">Large files</button>
     <button class="tab-btn" data-tab="dupes" role="tab">Duplicates</button>
     <span class="gap"></span>
@@ -47,6 +48,10 @@
           <div class="panel tree-pane">
             <div class="tree-head"><span>Folder</span><span>Size</span><span>Files</span></div>
             <div id="tree" class="tree"></div>
+            <div id="hidden-space" class="hidden-space" hidden>
+              <div id="hidden-text"></div>
+              <button id="hidden-scan" class="small-btn">Scan as administrator</button>
+            </div>
           </div>
           <div class="panel map-pane">
             <div class="map-bar">
@@ -58,6 +63,7 @@
               <button id="reveal-btn" class="ghost" disabled>Show in Explorer</button>
               <button id="trash-btn" class="ghost danger" disabled>Delete…</button>
             </div>
+            <div id="about" class="about" hidden></div>
             <div class="canvas-wrap">
               <canvas id="map"></canvas>
               <div id="tip" class="tip" hidden></div>
@@ -68,6 +74,26 @@
             </div>
           </div>
         </div>
+      </section>
+
+      <!-- What grew -->
+      <section id="tab-grew" class="tab">
+        <header class="page-head">
+          <h1>What grew</h1>
+          <div class="actions">
+            <button id="grew-clear" class="ghost" hidden>Delete saved scans…</button>
+            <button id="grew-scan" class="primary">Scan now</button>
+          </div>
+        </header>
+        <div id="grew-filters" class="filters" hidden>
+          <label class="field"><span>Drive</span><select id="grew-drive"></select></label>
+          <div id="grew-dates" class="filters-part">
+            <label class="field"><span>From</span><select id="grew-from"></select></label>
+            <label class="field"><span>To</span><select id="grew-to"></select></label>
+          </div>
+        </div>
+        <div id="grew-status" class="status-line"></div>
+        <div id="grew-list" class="games-scroll"></div>
       </section>
 
       <!-- Large files -->
@@ -430,6 +456,7 @@
   <script src="look.js"></script>
   <script src="treemap.js"></script>
   <script src="app.js"></script>
+  <script src="grew.js"></script>
   <script src="ram.js"></script>
   <script src="dupes.js"></script>
   <script src="leftovers.js"></script>

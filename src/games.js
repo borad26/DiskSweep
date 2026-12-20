@@ -1,7 +1,7 @@
 // Games: installed Steam and Epic games, files left behind by uninstalled Steam games,
 // and "tracking": a size map of the whole drive taken before installing a game, compared
 // with a new one after uninstalling it, to show where the space went.
-const fs = require('fs');
+const fs = require('./realfs');
 const fsp = fs.promises;
 const path = require('path');
 const { execFile } = require('child_process');
@@ -265,6 +265,13 @@ const SYSTEM_LABELS = {
   'swapfile.sys': { label: 'Windows app swap file', tip: 'Managed by Windows for Store apps.' },
 };
 
+// Used for files at the top of a drive.
+function systemLabel(p) {
+  const name = path.basename(p);
+  const info = SYSTEM_LABELS[name.toLowerCase()];
+  return info ? { ...info, kind: 'windows' } : { label: name, tip: '', kind: 'look' };
+}
+
 // Size maps and comparing them
 
 function depthOf(p) {
@@ -281,7 +288,7 @@ async function takeMap(roots, onProgress, scannerRef) {
     await sc.scan(root, (p) => onProgress({ phase: 'scan', root, files: files + p.files, bytes: p.bytes, current: p.current }),
       // The page file changes size by itself, which says nothing about a game. Always the same
       // reader, so two maps can be compared.
-      { fast: false, locked: false });
+      { fast: false, locked: false, once: false });
     if (sc.cancelled) return null;
     files += sc.stats.files;
     for (const n of sc.nodes) {
@@ -365,14 +372,18 @@ const RULES = [
   { re: /^(.*\\appdata\\local\\temp)(\\|$)/, name: () => ({ label: 'Temporary files', kind: 'cleaner', tip: 'Clean these on the Cleaner page; files in use are kept.' }) },
   { re: /^([a-z]:\\windows\\temp)(\\|$)/, name: () => ({ label: 'Windows temporary files', kind: 'cleaner', tip: 'Clean these on the Cleaner page (needs administrator).' }) },
   {
-    re: /^(.*\\(google\\chrome|microsoft\\edge|bravesoftware\\brave-browser|opera software\\[^\\]+)|.*\\discord|.*\\steam\\htmlcache)(\\|$)/,
+    re: /^(.*\\appdata\\(local|roaming)\\(google\\chrome|microsoft\\edge|bravesoftware\\brave-browser|opera software\\[^\\]+)|.*\\appdata\\roaming\\discord|.*\\steam\\htmlcache)(\\|$)/,
     unit: false,
     name: () => ({ label: 'Browser and app caches', kind: 'cleaner', tip: 'These grow while you use your PC. Clean them on the Cleaner page.' }),
   },
   { re: /^([a-z]:\\windows\\softwaredistribution)(\\|$)/, name: () => ({ label: 'Windows Update downloads', kind: 'windows', tip: 'Windows downloaded updates meanwhile. Disk Cleanup can remove old ones.' }) },
   { re: /^([a-z]:\\windows\\(winsxs|installer))(\\|$)/, name: () => ({ label: 'Windows updates', kind: 'windows', tip: 'Installed Windows updates. Disk Cleanup can remove superseded ones.' }) },
+  { re: /^([a-z]:\\windows\\system32\\driverstore)(\\|$)/, name: () => ({ label: 'Device drivers', kind: 'windows', tip: 'Windows keeps older drivers here too. Disk Cleanup can remove the ones it no longer needs.' }) },
   { re: /^([a-z]:\\windows)(\\|$)/, unit: false, name: () => ({ label: 'Windows', kind: 'windows', tip: 'Changed by Windows itself.' }) },
+  { re: /^([a-z]:\\program files( \(x86\))?\\(microsoft|common files|windowsapps))(\\|$)/, name: (m) => ({ label: `Shared program files: ${path.basename(m[1])}`, kind: 'windows', tip: 'Used by Windows, Edge or several apps at once. Updates change its size, so leave it alone.' }) },
   { re: /^([a-z]:\\program files( \(x86\))?\\[^\\]+)(\\|$)/, name: (m) => ({ label: `Program: ${path.basename(m[1])}`, kind: 'look', tip: 'An installed program. Remove it in Settings > Apps if you don’t need it.' }) },
+  { re: /^([a-z]:\\programdata\\nvidia corporation\\nvidia app\\updateframework\\ota-artifacts)(\\|$)/, name: () => ({ label: 'NVIDIA driver downloads', kind: 'look', tip: 'Driver installers the NVIDIA app downloaded. It can keep several old ones.' }) },
+  { re: /^([a-z]:\\programdata\\[^\\]+)(\\|$)/, unit: false, name: (m) => ({ label: `App data: ${path.basename(m[1])}`, kind: 'look', tip: 'Data an app keeps for everyone who uses this PC. Check what it is before deleting.' }) },
   { re: /^(.*\\appdata\\(local|roaming|locallow)\\[^\\]+)(\\|$)/, unit: false, name: (m) => ({ label: `App data: ${path.basename(m[1])}`, kind: 'look', tip: 'Data an app keeps for itself. Check what it is before deleting.' }) },
 ];
 
@@ -544,4 +555,4 @@ async function isSafeToDelete(p, steamRootPath, knownNames = {}) {
   return (await findSaves(p)).length === 0;
 }
 
-module.exports = { findSaves, sizeOf, GameTracker, listGames, steamLeftovers, steamApps, explainGrowth, describe, isSafeToDelete };
+module.exports = { findSaves, sizeOf, GameTracker, listGames, steamLeftovers, steamApps, explainGrowth, describe, depthOf, systemLabel, isSafeToDelete };

@@ -1,13 +1,15 @@
-const { app, BrowserWindow, ipcMain, shell, dialog, Notification, nativeImage, nativeTheme } = require('electron');
+const { app, BrowserWindow, Menu, clipboard, ipcMain, shell, dialog, Notification, nativeImage, nativeTheme } = require('electron');
 const path = require('path');
-const fsp = require('fs').promises;
+const fsp = require('./src/realfs').promises;
 const { spawn } = require('child_process');
 const os = require('os');
 const { Scanner } = require('./src/scanner');
 const { windowsNeeds } = require('./src/lockedfiles');
+const { removePath: removeSafely } = require('./src/remove');
 const cleaner = require('./src/cleaner');
 const memory = require('./src/memory');
 const settingsFile = require('./src/settings');
+const { History } = require('./src/history');
 const { DuplicateFinder, isProgramFile } = require('./src/duplicates');
 
 const scanner = new Scanner();
@@ -149,12 +151,7 @@ async function askDelete(title, message, detail) {
 }
 
 // Every delete of a chosen file or folder ends up here.
-async function removePath(p, mode) {
-  const reason = windowsNeeds(p);
-  if (reason) throw new Error(`${reason} DiskSweep won't delete it.`);
-  if (mode === 'delete') await fsp.rm(p, { recursive: true, force: true, maxRetries: 2 });
-  else await shell.trashItem(p);
-}
+const removePath = (p, mode) => removeSafely(p, mode, (x) => shell.trashItem(x));
 
 async function listDrives() {
   const out = [];
@@ -190,21 +187,87 @@ ipcMain.handle('folder:pick', async () => {
 
 ipcMain.handle('scan:start', job(async (e, root) => {
   if (scanner.running) return { error: 'A scan is already running.' };
-  return scanner.scan(root, (p) => {
+  const result = await scanner.scan(root, (p) => {
     if (!e.sender.isDestroyed()) e.sender.send('scan:progress', p);
   }).finally(() => {
     scanner.running = false;
   });
+  return { ...result, ...(await hiddenSpace(root, result)), ...(await saveScan(root, result)) };
 }));
 ipcMain.handle('scan:cancel', () => scanner.cancel());
 ipcMain.handle('scan:node', (e, id, depth) => scanner.getNode(id, depth));
 ipcMain.handle('scan:trail', (e, id) => scanner.getTrail(id));
 ipcMain.handle('scan:bigfiles', () => scanner.getBigFiles());
+ipcMain.handle('scan:find', (e, p) => scanner.findFolder(p));
+
+// Saved scans, for the What grew page
+
+const isDrive = (root) => /^[a-z]:\\?$/i.test(root);
+const scans = () => new History(path.join(process.env.DISKSWEEP_SELFTEST || app.getPath('userData'), 'scans'));
+
+// How much of a drive is used by things the scan couldn't see.
+async function hiddenSpace(root, result) {
+  if (result.cancelled || result.onDisk == null || !isDrive(root)) return {};
+  const [space, admin] = await Promise.all([fsp.statfs(root), cleaner.isAdmin()]);
+  return { hidden: Math.max(0, (space.blocks - space.bfree) * space.bsize - result.onDisk), admin };
+}
+
+// Only finished scans of a whole drive are saved. A scan is still useful if this fails.
+async function saveScan(root, result) {
+  if (result.cancelled || !(isDrive(root) || process.env.DISKSWEEP_SELFTEST)) return {};
+  try {
+    const [space, info, admin, steam] = await Promise.all([
+      fsp.statfs(root), fsp.stat(root), cleaner.isAdmin(), games.steamApps(STEAM_ROOT).catch(() => []),
+    ]);
+    const saved = await scans().add(scanner, {
+      root,
+      volume: info.dev, // two USB sticks can share a letter
+      free: space.bavail * space.bsize,
+      total: space.blocks * space.bsize,
+      admin,
+      names: Object.fromEntries(steam.map((a) => [a.appid, a.name])),
+    });
+    return { saved: saved.id };
+  } catch (err) {
+    return { notSaved: err.message };
+  }
+}
+
+ipcMain.handle('history:list', () => scans().list());
+ipcMain.handle('history:compare', job(async (e, from, to) =>
+  scans().compare(from, to, await games.steamApps(STEAM_ROOT).catch(() => []))));
+ipcMain.handle('history:clear', async () => {
+  const ok = await confirm(
+    'Delete saved scans',
+    'Delete all saved scans?',
+    'What grew will start again from your next scan. None of your own files are touched.',
+    'Delete'
+  );
+  if (ok) await scans().clear();
+  return ok;
+});
 
 // Explorer and Recycle Bin actions
 
 ipcMain.handle('item:reveal', (e, p) => shell.showItemInFolder(p));
 ipcMain.handle('item:open', (e, p) => shell.openPath(p));
+
+// The right-click menu. Resolves with 'inside' or 'delete' for the page to do, or null.
+ipcMain.handle('item:menu', (e, { path: p, name, kind, inside, remove }) => new Promise((resolve) => {
+  const reason = windowsNeeds(p);
+  const items = [];
+  if (inside) items.push({ label: 'Look inside', click: () => resolve('inside') });
+  if (kind === 'folder') items.push({ label: 'Open in Explorer', click: () => shell.openPath(p) });
+  else items.push({ label: 'Show in Explorer', click: () => shell.showItemInFolder(p) });
+  items.push({ label: 'Copy path', click: () => clipboard.writeText(p) });
+  if (remove) {
+    items.push({ type: 'separator' });
+    if (reason) items.push({ label: `Can't be deleted. ${reason}`, enabled: false });
+    else items.push({ label: `Delete ${name.length > 40 ? `${name.slice(0, 40)}…` : name}…`.replace(/&/g, '&&'), click: () => resolve('delete') });
+  }
+  // Windows can report the menu as closed just before the click arrives.
+  Menu.buildFromTemplate(items).popup({ window: win, callback: () => setTimeout(() => resolve(null), 300) });
+}));
 
 const SYSTEM_DIRS = [
   process.env.WINDIR || 'C:\\Windows',
@@ -261,17 +324,26 @@ ipcMain.handle('clean:run', async (e, { ids, summary }) => {
 });
 
 // Start DiskSweep again with administrator rights (Windows asks you first), then close this copy.
-ipcMain.handle('app:elevate', async () => {
+// drive: scan this one right after starting again, for example "C:\\".
+ipcMain.handle('app:elevate', async (e, drive) => {
   const args = app.isPackaged ? [] : [app.getAppPath()];
+  if (isDrive(String(drive))) args.push(`--scan=${drive[0]}`);
   const quote = (s) => `'${String(s).replace(/'/g, "''")}'`;
-  const cmd = `Start-Process -FilePath ${quote(process.execPath)} -Verb RunAs` +
+  const cmd = `Start-Process -FilePath ${quote(process.env.PORTABLE_EXECUTABLE_FILE || process.execPath)} -Verb RunAs` +
     (args.length ? ` -ArgumentList ${args.map((a) => quote(`"${a}"`)).join(',')}` : '');
+  app.releaseSingleInstanceLock(); // the new one needs it
   const ok = await new Promise((resolve) => {
     require('child_process').execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd],
       { windowsHide: true }, (err) => resolve(!err));
   });
   if (ok) app.quit();
+  else app.requestSingleInstanceLock();
   return { ok };
+});
+
+ipcMain.handle('app:start-scan', () => {
+  const arg = process.argv.find((a) => /^--scan=[a-z]$/i.test(a));
+  return arg ? `${arg.slice(-1).toUpperCase()}:\\` : null;
 });
 
 ipcMain.handle('bin:size', async () => {
@@ -759,6 +831,8 @@ async function selfTest() {
       await win.webContents.executeJavaScript('zoomOut()');
       await win.webContents.executeJavaScript(`document.querySelector('[data-tab="files"]').click()`);
       await shot('2-files.png');
+      await win.webContents.executeJavaScript(`document.querySelector('[data-tab="grew"]').click()`);
+      await shot('2b-grew.png');
       await win.webContents.executeJavaScript(`document.querySelector('[data-tab="clean"]').click()`);
       await new Promise((r) => setTimeout(r, 6000));
       await shot('3-clean.png');
@@ -804,6 +878,7 @@ async function selfTest() {
         cleanTotal: document.querySelector('#clean-total').textContent,
         binSize: document.querySelector('#bin-size').textContent,
         scanStatus: document.querySelector('#scan-status').textContent,
+        grew: document.querySelector('#grew-list').innerText.slice(0, 3000),
         largeFiles: document.querySelectorAll('#files-body tr').length,
         keptFiles: [...document.querySelectorAll('#files-body .keep')].map((x) => x.closest('tr').innerText),
         dupeStatus: document.querySelector('#dupe-status').textContent,
@@ -843,7 +918,18 @@ async function selfTest() {
 nativeTheme.on('updated', () => {
   if (win && !win.isDestroyed()) win.setTitleBarOverlay(windowColors());
 });
-app.whenReady().then(createWindow);
+// Opening DiskSweep again shows the window that's already there.
+if (process.env.DISKSWEEP_SELFTEST || app.requestSingleInstanceLock()) {
+  app.whenReady().then(createWindow);
+  app.on('second-instance', () => {
+    if (!win || win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  });
+} else {
+  app.quit();
+}
 app.on('window-all-closed', () => {
   monitor.stop();
   app.quit();

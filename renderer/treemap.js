@@ -79,7 +79,7 @@ function squarify(items, x, y, w, h) {
 }
 
 class Treemap {
-  constructor(canvas, { onHover, onClick }) {
+  constructor(canvas, { onHover, onClick, onMenu }) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.data = null;
@@ -98,6 +98,10 @@ class Treemap {
     canvas.addEventListener('click', (e) => {
       const h = this.hitAt(e);
       if (h) this.onClick(h);
+    });
+    canvas.addEventListener('contextmenu', (e) => {
+      const h = this.hitAt(e);
+      if (h) onMenu(h);
     });
   }
 

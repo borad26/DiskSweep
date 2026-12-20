@@ -1,5 +1,5 @@
 // The Appearance settings, kept in a small file in DiskSweep's own folder.
-const fs = require('fs');
+const fs = require('./realfs');
 
 const THEMES = ['system', 'light', 'dark'];
 const MAPS = ['mixed', 'accent', 'grey'];

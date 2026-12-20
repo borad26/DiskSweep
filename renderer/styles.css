@@ -163,6 +163,7 @@ input.switch:checked::after { left: 19px; background: var(--accent-ink); }
 input.switch:disabled { opacity: 0.5; cursor: wait; }
 
 .filters { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; flex: none; padding: 0 16px 10px; }
+.filters-part { display: flex; flex-wrap: wrap; gap: 8px 16px; }
 .field, .check { display: inline-flex; align-items: center; gap: 6px; }
 .field > span { color: var(--muted); }
 .field select { max-width: 320px; }
@@ -204,6 +205,7 @@ input.switch:disabled { opacity: 0.5; cursor: wait; }
 .row { height: 24px; cursor: pointer; }
 .row:hover { background: var(--hover); }
 .row.sel { background: var(--picked); }
+.row.menu-open { outline: 1px solid var(--accent-line); outline-offset: -1px; }
 .row .name { display: flex; align-items: center; min-width: 0; gap: 5px; }
 .row .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row .toggle { width: 14px; flex: none; text-align: center; color: var(--muted); font-size: 13px; }
@@ -231,6 +233,14 @@ input.switch:disabled { opacity: 0.5; cursor: wait; }
   font-size: 12px; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
 }
 .tip .p { color: var(--muted); word-break: break-all; }
+
+/* What a folder is for, and what the scan couldn't see */
+.about { flex: none; padding: 5px 12px; border-bottom: 1px solid var(--line); font-size: 12px; }
+.about b { font-weight: 600; }
+.about .yes { color: var(--ok); }
+.about .care { color: var(--warn); }
+.hidden-space { flex: none; padding: 8px 12px; border-top: 1px solid var(--line); font-size: 12px; line-height: 1.5; color: var(--muted); }
+.hidden-space button { padding: 0; color: var(--text); }
 
 /* Large files */
 .table-wrap { flex: 1; min-height: 0; overflow: auto; position: relative; border-top: 1px solid var(--line); }
@@ -321,14 +331,16 @@ table.files { width: 100%; border-collapse: collapse; table-layout: fixed; }
 .gpanel:last-child { border-bottom: 0; }
 .gp-head { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; margin-bottom: 4px; }
 .gp-foot { display: flex; justify-content: flex-end; align-items: center; gap: 12px; margin-top: 10px; }
-.track-row, .gl-row, .game-row, .sec-row, .un-row {
+.track-row, .gl-row, .game-row, .sec-row, .un-row, .grow-row {
   display: grid; align-items: center; gap: 12px; margin: 0 -16px; padding: 5px 16px;
 }
-.track-row:hover, .gl-row:hover, .game-row:hover, .sec-row:hover, .un-row:hover, .prog:hover, .st-row:hover { background: var(--hover); }
+.track-row:hover, .gl-row:hover, .game-row:hover, .sec-row:hover, .un-row:hover, .grow-row:hover, .prog:hover, .st-row:hover { background: var(--hover); }
 .track-row { grid-template-columns: 15px minmax(0, 1fr) auto 84px auto; }
 .gl-row { grid-template-columns: 15px minmax(0, 1fr) 84px 44px; cursor: pointer; }
 .gl-row.saves { cursor: default; }
 .game-row { grid-template-columns: minmax(0, 1fr) 140px 84px 110px; }
+.grow-row { grid-template-columns: minmax(0, 1fr) auto 140px 76px 130px; }
+.gr-was { text-align: right; font-size: 12px; font-variant-numeric: tabular-nums; }
 .un-row { grid-template-columns: 24px minmax(0, 1fr) 84px 124px; }
 .sec-row { display: flex; }
 .sec-row .tr-main { flex: 1; }

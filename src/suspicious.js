@@ -1,6 +1,6 @@
 // A second, separate check next to Defender: things that malware often does, but harmless
 // programs sometimes do too. It only points them out; it never calls them a virus.
-const fs = require('fs');
+const fs = require('./realfs');
 const fsp = fs.promises;
 const path = require('path');
 const os = require('os');

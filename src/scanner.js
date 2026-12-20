@@ -1,14 +1,21 @@
 // Disk scanner: walks a folder tree, keeps folder sizes and the largest files.
 // Symlinks and junctions are skipped so nothing is counted twice.
-const fsp = require('fs').promises;
+const fsp = require('./realfs').promises;
 const path = require('path');
 const { fastScan } = require('./fastscan');
+const { aboutFolder } = require('./folders');
 const { isCloudFolder } = require('./fsutil');
 const { sizesFromListing, windowsNeeds } = require('./lockedfiles');
 
 const DIR_CONCURRENCY = 48;
 const STAT_CHUNK = 256;
 const BIG_FILE_LIMIT = 500;
+
+// Which name a file with several names is counted under. Windows' copies in WinSxS come last.
+function comesFirst(a, b) {
+  const store = (p) => /\\winsxs\\/i.test(p);
+  return store(a) !== store(b) ? store(b) : a < b;
+}
 
 class Scanner {
   constructor() {
@@ -46,7 +53,9 @@ class Scanner {
   // fast: try the quick folder reader first. If it can't run on this PC or stops halfway,
   // the scan starts over with the slower one below.
   // locked: also count files Windows won't let us open, like pagefile.sys.
-  async scan(rootPath, onProgress, { fast = true, locked = true } = {}) {
+  // once: count a file that has several names (hard links) only once.
+  async scan(rootPath, onProgress, { fast = true, locked = true, once = true } = {}) {
+    this.once = once;
     this.cancelled = false;
     this.running = true;
     this.started = Date.now();
@@ -60,18 +69,23 @@ class Scanner {
       if (locked && !this.cancelled) await this.addLocked();
     }
     clearInterval(timer);
+    this.dropSecondNames();
     this.aggregate();
     this.bigFiles.sort((a, b) => b.size - a.size);
     this.bigFiles.length = Math.min(this.bigFiles.length, BIG_FILE_LIMIT);
     this.running = false;
     this.stats.elapsed = Date.now() - this.stats.started;
     this.stats.cancelled = this.cancelled;
+    this.stats.fast = !!read;
     return this.summary();
   }
 
   reset(rootPath) {
     this.nodes = [];
     this.unread = new Map(); // path -> folder node
+    this.secondNames = []; // [folder node, size, file name]
+    this.linked = new Map(); // file number -> the name it is counted under (slow reader)
+    this.onDisk = null; // bytes taken up on the disk, if the reader could tell
     this.bigFiles = [];
     this.bigThreshold = 0;
     this.stats = { files: 0, dirs: 1, bytes: 0, errors: 0, started: this.started, current: rootPath };
@@ -89,10 +103,16 @@ class Scanner {
         this.stats.dirs++;
         return;
       }
+      if (kind === 'T') {
+        this.onDisk = Number(id);
+        return;
+      }
       const node = byId[id];
       if (kind === 'F') {
         const size = Number(a);
         if (size > this.bigThreshold) this.addBigFile(path.join(node.path, name), name, { size, mtimeMs: Number(b) }, node);
+      } else if (kind === 'L') {
+        this.secondNames.push([byId[id], Number(a), b]);
       } else if (kind === 'R') {
         node.error = a === '1';
         node.fileCount = Number(b);
@@ -167,6 +187,7 @@ class Scanner {
             this.stats.files++;
             this.stats.bytes += st.size;
             if (st.size > this.bigThreshold) this.addBigFile(full, name, st, node);
+            if (this.once && st.nlink > 1) await this.noteLinked(full, name, node);
           } catch (err) {
             this.stats.errors++;
             if (err.code !== 'ENOENT') this.unread.set(full, node);
@@ -174,6 +195,35 @@ class Scanner {
         })
       );
     }
+  }
+
+  async noteLinked(full, name, node) {
+    const { dev, ino, size } = await fsp.lstat(full, { bigint: true });
+    const key = `${dev}:${ino}`;
+    let file = { full, name, node, size: Number(size) };
+    const other = this.linked.get(key);
+    if (!other) {
+      this.linked.set(key, file);
+      return;
+    }
+    if (comesFirst(file.full, other.full)) {
+      this.linked.set(key, file);
+      file = other;
+    }
+    this.secondNames.push([file.node, file.size, file.name]);
+  }
+
+  // Takes the extra names of a file out of the totals again.
+  dropSecondNames() {
+    const gone = new Set();
+    for (const [node, size, name] of this.secondNames) {
+      node.fileBytes -= size;
+      node.fileCount--;
+      this.stats.bytes -= size;
+      this.stats.files--;
+      gone.add(`${node.id}|${name}`);
+    }
+    if (gone.size) this.bigFiles = this.bigFiles.filter((f) => !gone.has(`${f.dirId}|${f.name}`));
   }
 
   async addLocked() {
@@ -221,7 +271,7 @@ class Scanner {
   }
 
   summary() {
-    return { ...this.stats, rootId: this.root ? this.root.id : null, running: this.running };
+    return { ...this.stats, onDisk: this.onDisk, rootId: this.root ? this.root.id : null, running: this.running };
   }
 
   // Serialise a node and its children down to `depth` levels for the UI.
@@ -241,6 +291,8 @@ class Scanner {
       fileBytes: n.fileBytes,
       fileCount: n.fileCount,
       error: n.error,
+      about: aboutFolder(n.path),
+      keep: windowsNeeds(n.path),
       parentId: n.parent ? n.parent.id : null,
       childCount: n.children.length,
     };
@@ -289,9 +341,16 @@ class Scanner {
     }
   }
 
+  // The folder at this path in the last scan, or null.
+  findFolder(p) {
+    const key = p.toLowerCase();
+    const node = this.nodes.find((n) => n.path.toLowerCase() === key);
+    return node && (node === this.root || node.parent.children.includes(node)) ? node.id : null;
+  }
+
   getBigFiles() {
     return this.bigFiles;
   }
 }
 
-module.exports = { Scanner };
+module.exports = { Scanner, BIG_FILE_LIMIT };

@@ -4,7 +4,7 @@
 //   3. hash whole files that still match
 // Hard links (the same file under two names) are not reported, since deleting
 // one of them frees no space.
-const fs = require('fs');
+const fs = require('./realfs');
 const fsp = fs.promises;
 const path = require('path');
 const crypto = require('crypto');

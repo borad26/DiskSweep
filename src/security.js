@@ -1,6 +1,6 @@
 // Security: runs Microsoft Defender's own scanner and reads its status and history.
 // Nothing here changes Defender's settings, adds exclusions or allows a threat.
-const fs = require('fs');
+const fs = require('./realfs');
 const fsp = fs.promises;
 const path = require('path');
 const { spawn, execFile } = require('child_process');

@@ -43,15 +43,31 @@ async function refreshDrives() {
     })
   );
   const sel = $('#drive-select');
+  const label = (d) => `${d.root.slice(0, 2)}  (${fmt.bytes(d.free)} free)`;
+  // With the same drives, only change the text: rebuilding the list would close it while it's open.
+  const shown = [...sel.options].filter((o) => !o.dataset.custom);
+  if (shown.length === drives.length && drives.every((d, i) => shown[i].value === d.root)) {
+    drives.forEach((d, i) => {
+      if (shown[i].textContent !== label(d)) shown[i].textContent = label(d);
+    });
+    return drives;
+  }
   const keep = sel.value;
   const custom = [...sel.options].filter((o) => o.dataset.custom);
   sel.replaceChildren(
-    ...drives.map((d) => el('option', { value: d.root, text: `${d.root.slice(0, 2)}  (${fmt.bytes(d.free)} free)` })),
+    ...drives.map((d) => el('option', { value: d.root, text: label(d) })),
     ...custom
   );
   if (keep) sel.value = keep;
+  if (sel.selectedIndex < 0) sel.selectedIndex = 0; // that drive was unplugged
   return drives;
 }
+
+// Other programs use and free space too, so look again while the window is in view.
+const lookAgain = () => document.visibilityState === 'visible' && refreshDrives();
+setInterval(lookAgain, 15000);
+window.addEventListener('focus', lookAgain);
+document.addEventListener('visibilitychange', lookAgain);
 
 function setCustomFolder(p) {
   const sel = $('#drive-select');
@@ -110,12 +126,17 @@ async function startScan() {
   }
   state.rootId = r.rootId;
   state.scanVersion++;
+  showHidden(r, root);
   const errs = r.errors ? ` ${fmt.count(r.errors)} items couldn't be read.` : '';
   $('#scan-status').textContent =
     `${r.cancelled ? 'Stopped' : 'Done'}: ${fmt.bytes(r.bytes)} in ${fmt.count(r.files)} files and ${fmt.count(r.dirs)} folders, ${fmt.duration(r.elapsed)}.${errs}`;
   $('#map-empty').hidden = true;
+  if (r.notSaved) $('#scan-status').textContent += ` This scan couldn't be saved for What grew: ${r.notSaved}`;
+  state.savedScan = r.saved || null;
+  refreshDrives();
   await renderTree();
   await navigate(r.rootId);
+  if (r.saved) window.dispatchEvent(new Event('scan-saved'));
 }
 
 $('#scan-btn').addEventListener('click', () => (state.scanning ? api.cancelScan() : startScan()));
@@ -139,7 +160,7 @@ async function renderTree() {
 function buildRow(node, depth, parentSize) {
   const hasKids = node.childCount > 0;
   const toggle = el('span', { class: 'toggle', text: hasKids ? '▸' : '' });
-  const line = el('div', { class: 'row', title: node.path },
+  const line = el('div', { class: 'row', title: node.about ? `${node.path}\n${node.about.text}` : node.path },
     el('div', { class: 'name', style: { paddingLeft: `${8 + depth * 16}px` } },
       toggle, el('span', { class: `fold${node.error ? ' err' : ''}` }), el('span', { class: 'label', text: node.name })),
     el('div', { class: 'size' },
@@ -150,6 +171,11 @@ function buildRow(node, depth, parentSize) {
   const wrap = el('div', {}, line, kids);
   rows.set(node.id, { node, line, kids, toggle, depth, open: false });
   line.addEventListener('click', () => navigate(node.id));
+  line.addEventListener('contextmenu', async () => {
+    line.classList.add('menu-open');
+    await folderMenu(node);
+    line.classList.remove('menu-open');
+  });
   toggle.addEventListener('click', (e) => {
     e.stopPropagation();
     const r = rows.get(node.id);
@@ -159,8 +185,9 @@ function buildRow(node, depth, parentSize) {
   return wrap;
 }
 
-function looseRow(text, size, count, depth, parentSize) {
-  return el('div', { class: 'row dim' },
+// Files and small folders that don't get their own row. Their menu is about the folder they're in.
+function looseRow(text, size, count, depth, parentSize, folder) {
+  return el('div', { class: 'row dim', oncontextmenu: () => looseMenu(folder) },
     el('div', { class: 'name', style: { paddingLeft: `${8 + depth * 16}px` } },
       el('span', { class: 'toggle' }), el('span', { class: 'fold files' }), el('span', { class: 'label', text })),
     el('div', { class: 'size' },
@@ -176,8 +203,8 @@ async function expand(id, preloaded) {
   r.node = node;
   const d = r.depth + 1;
   const list = node.children.map((c) => buildRow(c, d, node.size));
-  if (node.hiddenChildren > 0) list.push(looseRow(`${node.hiddenChildren} smaller folders`, node.hiddenBytes, null, d, node.size));
-  if (node.fileBytes > 0) list.push(looseRow(`${fmt.count(node.fileCount)} files`, node.fileBytes, node.fileCount, d, node.size));
+  if (node.hiddenChildren > 0) list.push(looseRow(`${node.hiddenChildren} smaller folders`, node.hiddenBytes, null, d, node.size, node));
+  if (node.fileBytes > 0) list.push(looseRow(`${fmt.count(node.fileCount)} files`, node.fileBytes, node.fileCount, d, node.size, node));
   r.kids.replaceChildren(...list);
   r.kids.hidden = false;
   r.toggle.textContent = '▾';
@@ -221,7 +248,8 @@ const map = new Treemap($('#map'), {
       el('b', { text: it.isFiles ? `${it.name} in ${it.owner.name}` : it.name }), el('br'),
       `${fmt.bytes(it.size)}, ${fmt.pct(it.size, parent)} of this view`,
       it.count != null && !it.isFiles ? `, ${fmt.count(it.count)} files` : '', el('br'),
-      el('span', { class: 'p', text: it.path }));
+      el('span', { class: 'p', text: it.path }),
+      ...(it.about && !it.isFiles ? [el('div', { text: it.about.text })] : []));
     tip.hidden = false;
     const wrap = $('.canvas-wrap').getBoundingClientRect();
     const tx = Math.min(h.px + 14, wrap.width - tip.offsetWidth - 6);
@@ -235,6 +263,32 @@ const map = new Treemap($('#map'), {
       navigate(target.id, { dir: 'in', x: h.x + h.w / 2, y: h.y + h.h / 2 });
     }
   },
+  onMenu(h) {
+    tip.hidden = true;
+    if (h.item.isFiles) looseMenu(h.item.owner);
+    else folderMenu(h.item);
+  },
+});
+
+const SAFE = { yes: 'Safe to delete.', care: 'Check before deleting.', no: 'Leave it alone.' };
+function showAbout(about) {
+  $('#about').hidden = !about;
+  if (about) $('#about').replaceChildren(`${about.text} `, el('b', { class: about.safe, text: SAFE[about.safe] }));
+}
+
+function showHidden(r, root) {
+  const show = r.hidden > 500 * 1024 * 1024;
+  $('#hidden-space').hidden = !show;
+  if (!show) return;
+  state.hiddenRoot = root;
+  $('#hidden-text').textContent = r.admin
+    ? `${fmt.bytes(r.hidden)} more is used by things that can’t be listed, such as the drive’s own index.`
+    : `${fmt.bytes(r.hidden)} more is in places only an administrator can open, such as restore points and Store apps.`;
+  $('#hidden-scan').hidden = r.admin;
+}
+$('#hidden-scan').addEventListener('click', async () => {
+  const r = await api.restartAsAdmin(state.hiddenRoot);
+  if (!r.ok) $('#scan-status').textContent = 'DiskSweep wasn’t started as administrator.';
 });
 
 function mapCenter() {
@@ -264,9 +318,11 @@ async function navigate(id, anim) {
   });
   crumbs.push(el('span', { class: 'muted', text: `  ${fmt.bytes(node.size)}` }));
   $('#crumbs').replaceChildren(...crumbs);
+  showAbout(node.about);
   $('#up-btn').disabled = node.parentId == null;
   $('#reveal-btn').disabled = false;
-  $('#trash-btn').disabled = node.parentId == null;
+  $('#trash-btn').disabled = node.parentId == null || !!node.keep;
+  $('#trash-btn').title = node.keep || '';
   revealInTree(id);
 }
 
@@ -281,20 +337,37 @@ document.addEventListener('keydown', (e) => {
   }
 });
 $('#reveal-btn').addEventListener('click', () => state.view && api.open(state.view.path));
-$('#trash-btn').addEventListener('click', async () => {
-  const v = state.view;
-  if (!v || v.parentId == null) return;
-  const r = await api.trash({ path: v.path, size: v.size, kind: 'folder', nodeId: v.id });
+$('#trash-btn').addEventListener('click', () => state.view && deleteFolder(state.view));
+
+async function deleteFolder(node) {
+  if (state.scanning || node.parentId == null) return;
+  // If the map is showing the folder itself or something in it, go up to its parent afterwards.
+  const trail = state.view ? await api.trail(state.view.id) : [];
+  const r = await api.trash({ path: node.path, size: node.size, kind: 'folder', nodeId: node.id });
   if (r.error) $('#scan-status').textContent = `Could not delete: ${r.error}`;
   if (!r.ok) return;
   state.scanVersion++;
   $('#scan-status').textContent = r.mode === 'delete'
-    ? `Deleted ${v.name} permanently and freed ${fmt.bytes(v.size)}.`
-    : `Moved ${v.name} (${fmt.bytes(v.size)}) to the Recycle Bin.`;
+    ? `Deleted ${node.name} permanently and freed ${fmt.bytes(node.size)}.`
+    : `Moved ${node.name} (${fmt.bytes(node.size)}) to the Recycle Bin.`;
+  const open = [...rows].filter(([, row]) => row.open).map(([id]) => id);
   await renderTree();
-  await navigate(v.parentId);
+  for (const id of open) if (rows.has(id) && !rows.get(id).open) await expand(id); // parents come first
+  await navigate(trail.some((t) => t.id === node.id) ? node.parentId : state.view.id);
   refreshDrives();
-});
+}
+
+const looseMenu = (folder) => !state.scanning && api.menu({ path: folder.path, name: folder.name, kind: 'folder', remove: false });
+
+async function folderMenu(node) {
+  if (state.scanning) return;
+  const scanned = node.parentId == null; // the drive or folder the whole map is about
+  const pick = await api.menu({
+    path: node.path, name: node.name, kind: 'folder', inside: state.view && state.view.id !== node.id, remove: !scanned,
+  });
+  if (pick === 'inside') navigate(node.id);
+  if (pick === 'delete') deleteFolder(node);
+}
 
 // Large files
 
@@ -324,7 +397,7 @@ function renderFiles() {
     : '';
   $('#files-body').replaceChildren(
     ...list.map((f) =>
-      el('tr', {},
+      el('tr', { oncontextmenu: () => fileMenu(f) },
         el('td', { text: f.name, title: f.name }),
         el('td', { class: 'num', text: fmt.bytes(f.size) }),
         el('td', { text: fmt.date(f.mtime) }),
@@ -333,19 +406,26 @@ function renderFiles() {
           el('button', { text: 'Show', title: 'Show in Explorer', onclick: () => api.reveal(f.path) }),
           f.keep ? el('span', { class: 'muted keep', title: f.keep, text: 'Windows file' }) : el('button', {
             class: 'danger', text: 'Delete',
-            onclick: async () => {
-              const r = await api.trash({ path: f.path, size: f.size, kind: 'file' });
-              if (r.error) $('#files-status').textContent = `Could not delete: ${r.error}`;
-              if (!r.ok) return;
-              bigFiles = bigFiles.filter((x) => x.path !== f.path);
-              state.scanVersion++;
-              state.filesVersion = state.scanVersion;
-              renderFiles();
-              refreshDrives();
-              if (state.view) navigate(state.view.id);
-            },
+            onclick: () => deleteFile(f),
           }))))
   );
+}
+
+async function deleteFile(f) {
+  if (state.scanning) return;
+  const r = await api.trash({ path: f.path, size: f.size, kind: 'file' });
+  if (r.error) $('#files-status').textContent = `Could not delete: ${r.error}`;
+  if (!r.ok) return;
+  bigFiles = bigFiles.filter((x) => x.path !== f.path);
+  state.scanVersion++;
+  state.filesVersion = state.scanVersion;
+  renderFiles();
+  refreshDrives();
+  if (state.view) navigate(state.view.id);
+}
+
+async function fileMenu(f) {
+  if ((await api.menu({ path: f.path, name: f.name, kind: 'file', remove: true })) === 'delete') deleteFile(f);
 }
 
 $('#file-filter').addEventListener('input', renderFiles);
@@ -515,4 +595,9 @@ $('#storage-btn').addEventListener('click', () => api.storageSettings());
 
 refreshDrives().then((d) => {
   if (d.length) $('#drive-select').value = d[0].root;
+  return api.startScan();
+}).then((root) => {
+  if (!root) return;
+  $('#drive-select').value = root;
+  if ($('#drive-select').value === root) startScan();
 });
