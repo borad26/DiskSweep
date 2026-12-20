@@ -4,6 +4,7 @@
   "version": "0.7.0",
   "description": "Shows what is filling up your Windows drive and helps you clear it out",
   "author": "DiskSweep",
+  "license": "MIT",
   "main": "main.js",
   "private": true,
   "scripts": {

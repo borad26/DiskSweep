@@ -9,9 +9,12 @@ show you afterwards exactly what stayed behind.
 
 ![Disk map](docs/map.png)
 
+The pictures here show a made-up drive, not a real one.
+
 ## Download
 
-Get the installer or the portable .exe from the Releases page. Neither needs administrator
+Get the installer or the portable .exe from the
+[Releases page](https://github.com/borad26/DiskSweep/releases/latest). Neither needs administrator
 rights.
 
 The builds aren't code-signed, so the first time you run one Windows shows "Windows
@@ -28,6 +31,8 @@ the scan couldn't look into.
 **What grew.** Every finished scan of a whole drive is saved (about 100 KB each, up to 30 per
 drive). Pick two dates to see which folders grew or shrank in between. The records hold folder
 names and sizes, stay on your PC, and can be deleted from the same page.
+
+![What grew](docs/grew.png)
 
 **Large files.** The 500 biggest files from the last scan, with a filter. Windows' own
 `pagefile.sys` and `hiberfil.sys` are listed too, but can't be deleted from here.
@@ -99,3 +104,7 @@ the interface: plain HTML, CSS and JavaScript, no framework.
 For a quick check after a change, set `DISKSWEEP_SELFTEST` to an existing empty folder and
 `DISKSWEEP_SELFTEST_PATH` to a folder to scan, then run `npm start`. It opens each page, saves
 screenshots and quits. `DISKSWEEP_THEME=light` or `dark` forces a theme.
+
+## License
+
+[MIT](LICENSE). Use it, change it and share it, as long as the license text stays with it.
